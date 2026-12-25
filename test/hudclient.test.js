@@ -439,3 +439,44 @@ test('designer statusLine: reports BMW route override, virtualMap, and turn card
     assert.ok(offHint.text.includes('thẻ rẽ'));
 });
 
+test('designer hud tab: dragging the turn card directly moves hudCard independently without leaving the HUD tab', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    assert.strictEqual(d.which, 'hud');
+
+    const map0 = Object.assign({}, c.state().hud);
+    const hc0 = Object.assign({}, c.state().hudCard);
+    const b = D.previewBox('hud');
+    const cp = D.rectOnPage('hud', hc0);
+    /* touch left side of card (clear of orange focus +) and drag it outside the map box */
+    const gx = cp.x + 20, gy = cp.y + cp.h / 2;
+    d.touch(1, gx, gy);
+    assert.strictEqual(d.drag && d.drag.hit.type, 'card', 'tapping card pill on HUD tab grabs card');
+    d.touch(2, gx - 120 * b.s, gy - 90 * b.s);
+    d.touch(3, gx - 120 * b.s, gy - 90 * b.s);
+
+    assert.strictEqual(d.which, 'hud', 'stays on HUD tab');
+    assert.deepStrictEqual([c.state().hud.x, c.state().hud.y], [map0.x, map0.y], 'HUD map stays untouched');
+    assert.strictEqual(c.state().hudCard.placed, true, 'card becomes independently placed');
+    assert.strictEqual(c.state().hudCard.x, hc0.x - 120, 'card moved using card r0, not map r0');
+    assert.strictEqual(c.state().hudCard.y, hc0.y - 90);
+
+    /* dragging the card again while it sits outside the map still works on HUD tab */
+    const hc1 = Object.assign({}, c.state().hudCard);
+    const cp1 = D.rectOnPage('hud', hc1);
+    d.touch(1, cp1.x + cp1.w / 2, cp1.y + cp1.h / 2);
+    assert.strictEqual(d.drag && d.drag.hit.type, 'card');
+    d.touch(2, cp1.x + cp1.w / 2 + 30 * b.s, cp1.y + cp1.h / 2 + 15 * b.s);
+    d.touch(3, cp1.x + cp1.w / 2 + 30 * b.s, cp1.y + cp1.h / 2 + 15 * b.s);
+    assert.strictEqual(c.state().hudCard.x, hc1.x + 30);
+    assert.strictEqual(c.state().hudCard.y, hc1.y + 15);
+
+    /* when card is off, touching inside the map drags the map instead */
+    c.card({ mode: 'off' });
+    const p = D.rectOnPage('hud', c.state().hud);
+    d.touch(1, p.x + 20, p.y + 12);
+    assert.strictEqual(d.drag && d.drag.hit.type, 'body');
+});
+
+

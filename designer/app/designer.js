@@ -363,10 +363,14 @@ class Designer {
             if (inRect({ x: cp.x - 14, y: cp.y - 14, w: cp.w + 28, h: cp.h + 28 }, x, y)) { return { type: 'card' }; }
             return null;
         }
-        /* the preview: the orange + places the zoom focus, the rest of the map moves it (its size is set in the list) */
+        /* the preview: the orange + places the zoom focus; on HUD, the turn card pill drags on its own; the rest of the map moves the map */
         const p = rectOnPage(this.which, st[this.which], this.canvasNow(this.which, st));
         const f = focusOnPage(p, st[this.which]);
         if (Math.hypot(f.x - x, f.y - y) < FOCUS_HIT) { return { type: 'focus' }; }
+        if (this.which === 'hud' && st.hudCard && st.hudCard.mode !== 'off') {
+            const cp = rectOnPage('hud', st.hudCard, this.canvasNow('hud', st));
+            if (inRect({ x: cp.x - 8, y: cp.y - 8, w: cp.w + 16, h: cp.h + 16 }, x, y)) { return { type: 'card' }; }
+        }
         if (inRect({ x: p.x - 10, y: p.y - 10, w: p.w + 20, h: p.h + 20 }, x, y)) { return { type: 'body' }; }
         return null;
     }
@@ -374,7 +378,8 @@ class Designer {
     touch(phase, x, y) {
         if (phase === 1) {
             const h = this.hit(x, y);
-            this.drag = h ? { hit: h, x0: x, y0: y, s0: this.scroll, r0: Object.assign({}, this.rectNow()), scrolling: false } : null;
+            const r0 = h && h.type === 'card' ? this.client.state().hudCard : this.rectNow();
+            this.drag = h ? { hit: h, x0: x, y0: y, s0: this.scroll, r0: Object.assign({}, r0), scrolling: false } : null;
             this.editing = false;
             if (h && h.type === 'row') {
                 this.selected = h.i;
@@ -643,7 +648,8 @@ class Designer {
         const display = this.which === 'map' ? 'map' : 'hud';
         const c = this.canvasNow(display, st);
         const b = previewBox(display, c), r = st[display], hc = st.hudCard;
-        if (this.which === 'card') {
+        const dragCard = !!(this.drag && this.drag.hit.type === 'card');
+        if (this.which === 'card' || dragCard) {
             V.text(cv, `Thẻ rẽ HUD  ${c.w} x ${c.h}`, PREV.x + 20, PREV.y + 32, 26, C.text, { font: 'bold' });
             V.text(cv, `${Math.round(hc.w)} x ${Math.round(hc.h)} tại ${Math.round(hc.x)}, ${Math.round(hc.y)}${!hc.placed ? ' (theo bản đồ)' : ''}`,
                 PREV.x + PREV.w - 20, PREV.y + 32, 22, C.dim, { align: 'right' });
@@ -683,7 +689,7 @@ class Designer {
         }
         cv.polyline(q.corners.concat([q.corners[0]]), this.which === 'card' ? 1.5 : 3, shown ? C.accent : C.dim);
         if (display === 'hud' && hc && hc.mode !== 'off') {
-            this._drawCardPreview(cv, rectOnPage('hud', hc, c), hc);
+            this._drawCardPreview(cv, rectOnPage('hud', hc, c), hc, dragCard);
         }
         cv.noclip();
         if (!shown && this.which !== 'card') {
@@ -701,7 +707,9 @@ class Designer {
         const ly = b.y + b.h + 28;
         const help = this.which === 'card'
             ? 'Kéo thẻ rẽ trên khung HUD để đổi vị trí, hoặc chỉnh ở danh sách.'
-            : 'Kéo bản đồ để di chuyển, kéo dấu + cam vào vị trí xe.';
+            : (this.which === 'hud' && hc && hc.mode !== 'off'
+                ? 'Kéo bản đồ hoặc thẻ rẽ để di chuyển, kéo dấu + cam vào vị trí xe.'
+                : 'Kéo bản đồ để di chuyển, kéo dấu + cam vào vị trí xe.');
         V.text(cv, help, PREV.x + 20, ly, 20, C.dim);
         const line = statusLine(info);
         V.text(cv, line.text, PREV.x + 20, ly + 28, 20, line.warn ? C.warn : C.dim);
@@ -718,11 +726,12 @@ class Designer {
     }
 
     /* turn card overlay preview on the HUD canvas (black transparent plate or slate plate, arrow + distance/road bars) */
-    _drawCardPreview(cv, cp, hc) {
+    _drawCardPreview(cv, cp, hc, lit) {
+        const active = this.which === 'card' || !!lit;
         const bg = hc.blackBg ? '#06070a' : '#10141c';
-        const border = this.which === 'card' ? C.focus : (hc.active ? '#46d369' : '#6c7a89');
+        const border = active ? C.focus : (hc.active ? '#46d369' : '#6c7a89');
         cv.roundRect(cp.x, cp.y, cp.w, cp.h, 6, bg);
-        cv.strokeRoundRect(cp.x, cp.y, cp.w, cp.h, 6, this.which === 'card' ? 3 : 1.5, border);
+        cv.strokeRoundRect(cp.x, cp.y, cp.w, cp.h, 6, active ? 3 : 1.5, border);
         /* left turn arrow */
         const ah = Math.max(8, cp.h * 0.56);
         const ax = cp.x + Math.max(8, cp.h * 0.38);

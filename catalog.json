@@ -28,12 +28,12 @@
             "kind": "app",
             "title": "HUD map",
             "description": "The CarPlay map and turn card on the HUD and the cluster: where they show, size, place, brightness, soft edges, zoom, rotation and zoom focus, by touch or with the iDrive controller; kept across restarts",
-            "version": "1.7.0",
+            "version": "1.7.1",
             "artifact": {
-                "name": "hud_designer@1.7.0.tgz",
-                "size": 875990,
-                "sha256": "2366fe795de09b355d49ee9acbb7d3c07fd85f4f1360bc51d4b0ef4800c7a139",
-                "url": "https://github.com/Izionloz/app/releases/download/hud_designer%401.7.0/hud_designer%401.7.0.tgz"
+                "name": "hud_designer@1.7.1.tgz",
+                "size": 876139,
+                "sha256": "085cc37ff4f21406b22256ae35a1c33fa061c0cdd27342db0119d2bc3a5f6b29",
+                "url": "https://github.com/Izionloz/app/releases/download/hud_designer%401.7.1/hud_designer%401.7.1.tgz"
             },
             "requires": {
                 "mgux-hud-ctl": "2.19.0"

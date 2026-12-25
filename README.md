@@ -31,7 +31,7 @@ controller included (turn to move the red row, press to change a setting and tur
 to end) and the map's state from waze-on-cluster under the preview.
 
 - tag `mgux-hud-ctl@2.19.0`: `mgux-hud-ctl@2.19.0.tgz`
-- tag `hud_designer@1.7.0`: `hud_designer@1.7.0.tgz`
+- tag `hud_designer@1.7.1`: `hud_designer@1.7.1.tgz`
 - tag `catalog`: `catalog.json`
 
 Add the source in the Store: Settings -> Add source -> `Izionloz/app` (Releases).
@@ -62,9 +62,9 @@ Laid out like the car's own Head-Up Display settings, in Vietnamese: a list with
 Hiện bản đồ trên (Đồng hồ, HUD, Cả hai, and with waze-on-cluster 0.9.0+ "Theo app waze-on-cluster", the default, which
 leaves the choice to its own app), Đang chỉnh (Bản đồ HUD, Bản đồ đồng hồ, or Thẻ rẽ HUD), Thẻ rẽ trên HUD, Chiều rộng,
 Chiều cao, Độ sáng, Làm mờ viền (HUD), Độ cao, Vị trí ngang, Thu phóng, Xoay, Tâm thu phóng (ngang, dọc), Căn giữa and
-Đặt lại. On the preview, drag the map to move it and the orange + (the zoom focus) onto the car — or switch to **Thẻ rẽ
-HUD** to drag the turn card directly on the HUD canvas, scale/dim it, toggle transparent black background, or trigger a
-10-second preview card. The preview draws the map as the display does (including F-series 480×240 HUDs):
+Đặt lại. On the preview, drag the map to move it, drag the turn card directly on the HUD canvas to place it independently,
+and drag the orange + (the zoom focus) onto the car — or switch to **Thẻ rẽ HUD** to scale/dim the turn card, toggle
+transparent black background, or trigger a 10-second preview card. The preview draws the map as the display does (including F-series 480×240 HUDs):
 its rectangle zoomed and turned about the pivot, reaching past the rectangle (a thin outline), with the soft edges along
 its own sides and the turn card overlay. The iDrive controller works the list. The
 kit's fonts have no Vietnamese letters, so `designer/app/viet.js` draws each from its base letter and stroked marks.
