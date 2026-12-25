@@ -22,6 +22,22 @@ function demoRect(which) {
         : { custom: false, x: 0, y: 0, w: c.w, h: c.h, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 };
 }
 
+function demoCard(hud) {
+    const mr = hud || demoRect('hud');
+    const cw = mr.canvasW || CANVAS.hud.w, ch = mr.canvasH || CANVAS.hud.h;
+    const scale = cw <= 500 ? 0.75 : 0.9;
+    const w = clamp(Math.round(360 * scale), 40, cw);
+    const h = clamp(Math.round(56 * scale), 16, ch);
+    return {
+        mode: 'with_map', placed: false,
+        x: clamp(Math.round(mr.x + (mr.w - w) / 2), 0, Math.max(0, cw - w)),
+        y: clamp(Math.round(mr.y + 8), 0, Math.max(0, ch - h)),
+        w, h, canvasW: cw, canvasH: ch,
+        scale, scalePct: Math.round(scale * 100),
+        opacity: 1, bright: 100, blackBg: true, active: false
+    };
+}
+
 class HudClient {
     constructor(opts) {
         const o = opts || {};
@@ -34,10 +50,12 @@ class HudClient {
         this.timer = null;
         this.wanted = false;
         this.pend = { hud: null, map: null };
+        this.pendCard = null;
         this.sendTimer = null;
-        this.demo = { mode: 'hud', hud: demoRect('hud'), map: demoRect('map') };
+        const hud = demoRect('hud');
+        this.demo = { mode: 'hud', hud, map: demoRect('map'), hudCard: demoCard(hud) };
         if (typeof process !== 'undefined' && process.env && process.env.HUDD_DEMO) {
-            try { const o = JSON.parse(process.env.HUDD_DEMO); this.demo = Object.assign(this.demo, o); } catch (e) { /* a preview aid only */ }
+            try { const d = JSON.parse(process.env.HUDD_DEMO); this.demo = Object.assign(this.demo, d); } catch (e) { /* a preview aid only */ }
         }
         this.onChange = null;
     }
@@ -53,6 +71,7 @@ class HudClient {
         clearTimeout(this.sendTimer);
         this.sendTimer = null;
         this.pend = { hud: null, map: null };
+        this.pendCard = null;
         const s = this.sock;
         this.sock = null;
         this.ready = false;
@@ -70,15 +89,21 @@ class HudClient {
     /* whether the helper is there, and what it says about the saved settings */
     info() {
         const live = this.connected();
+        const hc = live && this.hs.hudCard ? this.hs.hudCard : this.demo.hudCard;
         return { live, loaded: live ? this.hs.loaded : null, savedAt: live ? this.hs.savedAt : null,
             connections: live ? this.hs.connections : null, note: live ? this.hs.note : '', mode: live ? this.hs.mode : this.demo.mode,
-            waze: live ? this.hs.waze : null };
+            waze: live ? this.hs.waze : null, virtualMap: live ? !!this.hs.virtualMap : false,
+            hudCardMode: hc ? hc.mode : 'with_map' };
     }
 
     /* the state to draw: the helper's, else the local demo */
     state() {
         const s = this.connected() ? this.hs : this.demo;
-        return { mode: s.mode, hud: Object.assign({ canvasW: 800, canvasH: 480 }, s.hud), map: Object.assign({ canvasW: 1088, canvasH: 480 }, s.map) };
+        const hud = Object.assign({ canvasW: 800, canvasH: 480 }, s.hud);
+        const map = Object.assign({ canvasW: 1088, canvasH: 480 }, s.map);
+        const baseCard = demoCard(hud);
+        const hudCard = Object.assign(baseCard, { canvasW: hud.canvasW, canvasH: hud.canvasH }, s.hudCard || {});
+        return { mode: s.mode, hud, map, hudCard };
     }
 
     _connect() {
@@ -133,6 +158,24 @@ class HudClient {
         }
     }
 
+    _scheduleSend() {
+        if (!this.sendTimer) {
+            this.sendTimer = setTimeout(() => {
+                this.sendTimer = null;
+                ['hud', 'map'].forEach((w) => {
+                    if (this.pend[w]) {
+                        this._send(Object.assign({ cmd: 'rect', which: w }, this.pend[w]));
+                        this.pend[w] = null;
+                    }
+                });
+                if (this.pendCard) {
+                    this._send(Object.assign({ cmd: 'card' }, this.pendCard));
+                    this.pendCard = null;
+                }
+            }, SEND_MS);
+        }
+    }
+
     setMode(mode) {
         if (this.connected()) {
             this._send({ cmd: 'set', mode });
@@ -146,7 +189,7 @@ class HudClient {
         const cur = this.state()[which];
         // the screen follows the finger at once, ahead of the helper's answer
         const local = Object.assign({}, cur, patch, { custom: true });
-        const c = CANVAS[which];
+        const c = { w: cur.canvasW || CANVAS[which].w, h: cur.canvasH || CANVAS[which].h };
         local.w = clamp(local.w, MIN_W, c.w);
         local.h = clamp(local.h, MIN_H, c.h);
         local.x = clamp(local.x, 0, c.w - local.w);
@@ -155,25 +198,65 @@ class HudClient {
         target[which] = Object.assign({}, target[which], local);
         if (!this.connected()) {
             /* demo only: nothing is queued, or a later connection would send these old changes */
+            if (which === 'hud' && this.demo.hudCard && !this.demo.hudCard.placed) {
+                const hc = this.demo.hudCard;
+                hc.x = clamp(Math.round(local.x + (local.w - hc.w) / 2), 0, Math.max(0, c.w - hc.w));
+                hc.y = clamp(Math.round(local.y + 8), 0, Math.max(0, c.h - hc.h));
+            }
             return;
         }
         this.pend[which] = Object.assign(this.pend[which] || {}, patch);
-        if (!this.sendTimer) {
-            this.sendTimer = setTimeout(() => {
-                this.sendTimer = null;
-                ['hud', 'map'].forEach((w) => {
-                    if (this.pend[w]) {
-                        this._send(Object.assign({ cmd: 'rect', which: w }, this.pend[w]));
-                        this.pend[w] = null;
-                    }
-                });
-            }, SEND_MS);
+        this._scheduleSend();
+    }
+
+    /* HUD turn card overlay settings; bursts merge and send at most every SEND_MS */
+    card(patch) {
+        const st = this.state();
+        const cur = st.hudCard;
+        const c = { w: cur.canvasW || CANVAS.hud.w, h: cur.canvasH || CANVAS.hud.h };
+        const iw = Math.round((cur.w || 324) / (cur.scale || 0.9));
+        const ih = Math.round((cur.h || 50) / (cur.scale || 0.9));
+        const scale = clamp(patch.scale !== undefined ? patch.scale : cur.scale, 0.5, 1.8);
+        const w = clamp(Math.round(iw * scale), 40, c.w);
+        const h = clamp(Math.round(ih * scale), 16, c.h);
+        const placed = patch.placed === false ? false : (cur.placed || patch.x !== undefined || patch.y !== undefined);
+        let x, y;
+        if (placed) {
+            x = clamp(Math.round(patch.x !== undefined ? patch.x : cur.x), 0, Math.max(0, c.w - w));
+            y = clamp(Math.round(patch.y !== undefined ? patch.y : cur.y), 0, Math.max(0, c.h - h));
+        } else {
+            const mr = st.hud;
+            x = clamp(Math.round(mr.x + (mr.w - w) / 2), 0, Math.max(0, c.w - w));
+            y = clamp(Math.round(mr.y + 8), 0, Math.max(0, c.h - h));
+        }
+        const opacity = clamp(patch.opacity !== undefined ? patch.opacity : cur.opacity, 0.1, 1);
+        const local = Object.assign({}, cur, {
+            mode: patch.mode !== undefined ? patch.mode : cur.mode,
+            placed, x, y, w, h, scale, scalePct: Math.round(scale * 100),
+            opacity, bright: Math.round(opacity * 100),
+            blackBg: typeof patch.blackBg === 'boolean' ? patch.blackBg : cur.blackBg
+        });
+        const target = this.connected() ? this.hs : this.demo;
+        target.hudCard = local;
+        if (!this.connected()) {
+            return;
+        }
+        this.pendCard = Object.assign(this.pendCard || {}, patch);
+        this._scheduleSend();
+    }
+
+    /* forward a waze-on-cluster 0.21 control setting through mgux-hud-ctl */
+    wazeCmd(patch) {
+        if (this.connected()) {
+            this._send(Object.assign({ cmd: 'waze' }, patch));
         }
     }
 
     centre(which) {
         if (this.connected()) {
             this._send({ cmd: 'centre', which });
+        } else if (which === 'card') {
+            this.card({ placed: false });
         } else {
             const r = this.demo[which], c = CANVAS[which];
             r.x = Math.round((c.w - r.w) / 2);
@@ -184,6 +267,8 @@ class HudClient {
     reset(which) {
         if (this.connected()) {
             this._send({ cmd: 'reset', which });
+        } else if (which === 'card') {
+            this.demo.hudCard = demoCard(this.demo.hud);
         } else {
             this.demo[which] = demoRect(which);
         }

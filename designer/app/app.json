@@ -1,8 +1,8 @@
 {
   "id": "hud_designer",
   "title": "HUD map",
-  "description": "The CarPlay map on the HUD and the cluster: where it shows, its size, brightness, soft edges, zoom, rotation and zoom focus, by touch or with the iDrive controller; kept across restarts",
-  "version": "1.6.1",
+  "description": "The CarPlay map and turn card on the HUD and the cluster: where they show, size, place, brightness, soft edges, zoom, rotation and zoom focus, by touch or with the iDrive controller; kept across restarts",
+  "version": "1.7.0",
   "vendor": "custom",
   "loggingId": "OA9H",
   "iconGlyph": "HUD",

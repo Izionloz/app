@@ -30,7 +30,7 @@ const net = require('net');
 const path = require('path');
 const cp = require('child_process');
 const { RenderProxy } = require('./renderproxy.js');
-const { WazeStatus } = require('./wazestatus.js');
+const { WazeStatus, wazeProcessRunning } = require('./wazestatus.js');
 const { WazeControl } = require('./wazecontrol.js');
 
 const env = process.env;
@@ -41,11 +41,11 @@ const STATE_DIR = env.HUDCTL_STATE_DIR || '/var/opt/mgux-hud';
 const STATE_FILE = path.join(STATE_DIR, 'state.json');
 const BACKUP_FILE = path.join(STATE_DIR, 'state.json.bak');
 const ENV_FILE = path.join(STATE_DIR, 'args.env');
-/* waze-on-cluster's status, written every second (read only: its control socket is its own app's) */
+/* waze-on-cluster's status, written on change (read only: its control socket is its own app's) */
 const WAZE_STATUS = env.HUDCTL_WAZE_STATUS || '/run/waze-on-cluster/status.json';
 /* its control socket: visited only to send a command (wazecontrol.js), never held */
 const WAZE_SOCK = env.HUDCTL_WAZE_SOCK || '/dev/shm/waze-on-cluster/ctl.sock';
-/* which of its feeds waze-on-cluster 0.9.0 draws for each mode */
+/* which of its feeds waze-on-cluster 0.9.0+ draws for each mode */
 const WAZE_MODE = { map: { cluster: 1, hud: 0 }, hud: { cluster: 0, hud: 1 }, both: { cluster: 1, hud: 1 } };
 /* cluster-render's own settings that the units keeps across updates (cluster-render.conf "local_conf") */
 const CR_CONF = env.HUDCTL_CR_CONF || '/var/opt/cluster-render/cluster-render.local.conf';
@@ -55,13 +55,15 @@ const SYNC_MS = 4000;                /* waze-on-cluster is looked at this often 
 const RESEND_MS = 3000;              /* the same visit at most this often */
 const WIDTH_MS = 600;                /* the HUD size is sent this long after the last change */
 
-/* the targets' pixels (cluster-render.conf: map 1088x480, hud 800x480) */
+/* the targets' default pixels (cluster-render.conf: map 1088x480, hud 800x480; F-series HUD 480x240 is learnt from hello) */
 const CANVAS = { hud: { w: 800, h: 480 }, map: { w: 1088, h: 480 } };
 const MIN_W = 40, MIN_H = 20;
 const FEATHER_HUD = 0.15, FEATHER_MAX = 0.45;    /* the HUD map's soft edges: default and most */
 const MAP_ASPECT = 1088 / 480;
 const EVA_FOCUS_ZOOM = 1.3;     /* dragging the focus + of an EVA map window at a zoom of 100 % raises the zoom to this */
 const PANEL_MAP_X = 416, PANEL_MAP_Y = 120;      /* where the map target's 1088x480 sits on the 1920x720 panel (waze-on-cluster: the centred rect) */
+const CARD_MODES = ['off', 'with_map', 'always'];
+const WAZE_CARD_MODES = ['off', 'bottom', 'top', 'phone'];
 
 /* mkdir -p for Node 8, whose mkdirSync has no recursive option. */
 function mkdirp(dir, mode) {
@@ -91,19 +93,52 @@ const wrapDeg = (d) => {
  * head unit may lose power soon after the car is switched off */
 const SAVE_MS = 300;
 
-function defaultRect(which) {
-    const c = CANVAS[which];
+function defaultRect(which, canvas) {
+    const c = canvas || CANVAS[which];
     if (which === 'hud') {
-        const w = 456, h = even(w / MAP_ASPECT);
+        const w = even(Math.round(c.w * 0.57)), h = even(w / MAP_ASPECT);
         return { custom: false, w, h, x: even((c.w - w) / 2), y: even((c.h - h) / 2), opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: FEATHER_HUD, placed: false };
     }
     return { custom: false, w: c.w, h: c.h, x: 0, y: 0, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0, placed: false };
 }
 
+function defaultHudCard(canvas) {
+    const c = canvas || CANVAS.hud;
+    const scale = c.w < 600 ? 0.75 : 0.9;
+    const w = even(Math.round(360 * scale));
+    return {
+        mode: 'with_map',
+        placed: false,
+        x: even((c.w - w) / 2),
+        y: c.w < 600 ? 8 : 112,
+        scale,
+        opacity: 1,
+        blackBg: true
+    };
+}
+
+function normaliseHudCard(src, canvas) {
+    const c = canvas || CANVAS.hud;
+    const d = defaultHudCard(c);
+    const s = src || {};
+    const scale = clamp(Math.round(num(s.scale, d.scale) * 100) / 100, 0.5, 1.8);
+    const w = clamp(Math.round(360 * scale), 40, c.w);
+    const h = clamp(Math.round(56 * scale), 16, c.h);
+    return {
+        mode: CARD_MODES.indexOf(s.mode) >= 0 ? s.mode : d.mode,
+        placed: s.placed === true,
+        x: clamp(even(num(s.x, d.x)), 0, Math.max(0, c.w - w)),
+        y: clamp(even(num(s.y, d.y)), 0, Math.max(0, c.h - h)),
+        scale,
+        opacity: clamp(Math.round(num(s.opacity, 1) * 100) / 100, 0.1, 1),
+        blackBg: s.blackBg !== false
+    };
+}
+
 /* A rectangle with valid even integers, inside its canvas. */
-function normaliseRect(which, r) {
-    const c = CANVAS[which];
-    const d = defaultRect(which);
+function normaliseRect(which, r, canvas) {
+    const c = canvas || CANVAS[which];
+    const d = defaultRect(which, c);
     const src = r || {};
     const w = clamp(even(num(src.w, d.w)), MIN_W, c.w);
     const h = clamp(even(num(src.h, d.h)), MIN_H, c.h);
@@ -127,7 +162,7 @@ function normaliseRect(which, r) {
 }
 
 function defaultState() {
-    return { mode: 'follow', hud: defaultRect('hud'), map: defaultRect('map'), evaRects: {} };
+    return { mode: 'follow', hud: defaultRect('hud'), map: defaultRect('map'), hudCard: defaultHudCard(), evaRects: {} };
 }
 
 function normalise(s) {
@@ -136,6 +171,7 @@ function normalise(s) {
         mode: src.mode === 'map' || src.mode === 'hud' || src.mode === 'both' ? src.mode : 'follow',
         hud: normaliseRect('hud', src.hud),
         map: normaliseRect('map', src.map),
+        hudCard: normaliseHudCard(src.hudCard),
         /* what the owner set in the designer while an EVA layout showed its map: per display and layout ("map:eva_comfort_wide") */
         evaRects: normaliseEvaRects(src.evaRects)
     };
@@ -153,8 +189,8 @@ function normaliseEvaRects(src) {
 }
 
 /* Resize about the centre by (dw, dh), then move the centre by (dx, dy). */
-function adjustRect(which, r0, a) {
-    const c = CANVAS[which];
+function adjustRect(which, r0, a, canvas) {
+    const c = canvas || CANVAS[which];
     /* edges first: each moves on its own (left and top also move the origin) */
     const el = num(a.el, 0), er = num(a.er, 0), et = num(a.et, 0), eb = num(a.eb, 0);
     const left = clamp(r0.x - el, 0, c.w - MIN_W), top = clamp(r0.y - et, 0, c.h - MIN_H);
@@ -164,12 +200,12 @@ function adjustRect(which, r0, a) {
     const w = clamp(r.w + num(a.dw, 0), MIN_W, c.w);
     const h = clamp(r.h + num(a.dh, 0), MIN_H, c.h);
     const moved = ['dw', 'dh', 'dx', 'dy', 'el', 'er', 'et', 'eb'].some((k) => num(a[k], 0) !== 0);
-    return normaliseRect(which, { custom: true, placed: r.placed === true || moved, opacity: num(r.opacity, 1) + num(a.dop, 0), zoom: num(r.zoom, 1) + num(a.dz, 0), rot: num(r.rot, 0) + num(a.drot, 0), fx: num(r.fx, 0.5) + num(a.dfx, 0), fy: num(r.fy, 0.5) + num(a.dfy, 0), fe: num(r.fe, FEATHER_HUD) + num(a.dfe, 0), w, h, x: cx - w / 2 + num(a.dx, 0), y: cy - h / 2 + num(a.dy, 0) });
+    return normaliseRect(which, { custom: true, placed: r.placed === true || moved, opacity: num(r.opacity, 1) + num(a.dop, 0), zoom: num(r.zoom, 1) + num(a.dz, 0), rot: num(r.rot, 0) + num(a.drot, 0), fx: num(r.fx, 0.5) + num(a.dfx, 0), fy: num(r.fy, 0.5) + num(a.dfy, 0), fe: num(r.fe, FEATHER_HUD) + num(a.dfe, 0), w, h, x: cx - w / 2 + num(a.dx, 0), y: cy - h / 2 + num(a.dy, 0) }, c);
 }
 
-function centredRect(which, r) {
-    const c = CANVAS[which];
-    return normaliseRect(which, { custom: true, placed: true, opacity: r.opacity, zoom: r.zoom, rot: r.rot, fx: r.fx, fy: r.fy, fe: r.fe, w: r.w, h: r.h, x: (c.w - r.w) / 2, y: (c.h - r.h) / 2 });
+function centredRect(which, r, canvas) {
+    const c = canvas || CANVAS[which];
+    return normaliseRect(which, { custom: true, placed: true, opacity: r.opacity, zoom: r.zoom, rot: r.rot, fx: r.fx, fy: r.fy, fe: r.fe, w: r.w, h: r.h, x: (c.w - r.w) / 2, y: (c.h - r.h) / 2 }, c);
 }
 
 function writeAtomic(file, data) {
@@ -226,9 +262,9 @@ function gidOf(group) {
     }
 }
 
-function rectView(which, r) {
-    const c = CANVAS[which];
-    const full = which === 'hud' ? 456 : c.w;
+function rectView(which, r, canvas) {
+    const c = canvas || CANVAS[which];
+    const full = which === 'hud' ? even(Math.round(c.w * 0.57)) : c.w;
     return { custom: r.custom, placed: r.placed, w: r.w, h: r.h, x: r.x, y: r.y, canvasW: c.w, canvasH: c.h,
         opacity: r.opacity, bright: Math.round(r.opacity * 100), zoom: r.zoom, zoomPct: Math.round(r.zoom * 100), rot: r.rot,
         fx: r.fx, fy: r.fy, focusX: Math.round(r.fx * 100), focusY: Math.round(r.fy * 100),
@@ -260,28 +296,118 @@ class Daemon {
         this.saveError = '';
         this.saveTimer = null;
         this.wasNative = false;
-        this.waze = new WazeStatus({ file: WAZE_STATUS, onChange: () => this.wazeChanged() });
+        this.wasVirtual = false;
         this.control = new WazeControl({ path: WAZE_SOCK, log: (m) => console.log(m) });
         this.visited = 0;              /* when waze-on-cluster was last asked for its feeds */
         this.widthTimer = null;
         this.sentWidth = null;
         this.proxy = new RenderProxy({
             sock: PROXY_SOCK, upstream: REAL_RENDER, log: (m) => console.log(m),
-            getLayout: () => this.layout()
+            getLayout: () => this.layout(),
+            onTargets: () => { this.proxy.update(); this.broadcast(); },
+            onCardChange: () => this.broadcast()
         });
+        this.waze = new WazeStatus({
+            file: WAZE_STATUS,
+            onChange: () => this.wazeChanged(),
+            isAlive: () => (this.proxy && this.proxy.stats().connections > 0) || wazeProcessRunning()
+        });
+    }
+
+    canvasOf(which) {
+        if (which === 'hud' && this.proxy && this.proxy.hudSize && this.proxy.hudSize.w > 0 && this.proxy.hudSize.h > 0) {
+            return this.proxy.hudSize;
+        }
+        return CANVAS[which] || CANVAS.hud;
+    }
+
+    /* True when mode is "hud" (no cluster map) yet we keep waze-on-cluster's cluster feed virtually parked so it still
+     * renders the turn card for us to mirror onto the HUD. */
+    virtualMapNow() {
+        const st = this.waze.status;
+        if (this.state.mode !== 'hud' || !this.waze.native() || !this.waze.hasTurnCard() || this.evaPanelMap()) {
+            return false;
+        }
+        if (this.state.hudCard.mode === 'off') {
+            return false;
+        }
+        if (st && (st.turn_card === 'off' || Number(st.carplay_card) === 1)) {
+            return false;
+        }
+        return true;
+    }
+
+    hudShownNow() {
+        const s = this.state;
+        const st = this.waze.status || {};
+        if (this.waze.native()) {
+            return s.mode === 'follow' ? Number(st.hud) === 1 : (s.mode === 'hud' || s.mode === 'both');
+        }
+        return s.mode === 'hud' || s.mode === 'both';
+    }
+
+    hudCardLayout() {
+        const hc = this.state.hudCard;
+        const st = this.waze.status || {};
+        return {
+            on: hc.mode !== 'off',
+            alone: hc.mode === 'always',
+            placed: hc.placed,
+            x: hc.x,
+            y: hc.y,
+            scale: hc.scale,
+            opacity: hc.opacity,
+            blackBg: hc.blackBg,
+            position: st.turn_card === 'bottom' ? 'bottom' : 'top',
+            keepShown: Number(st.hud_keep_shown) === 1
+        };
+    }
+
+    hudCardView() {
+        const c = this.canvasOf('hud');
+        const hc = this.state.hudCard;
+        const st = this.waze.status || {};
+        const ci = this.proxy.cardInfo();
+        const iw = ci.active ? ci.iw : 360;
+        const ih = ci.active ? ci.ih : (st.turn_card === 'bottom' ? 34 : 56);
+        const w = clamp(Math.round(iw * hc.scale), 40, c.w);
+        const h = clamp(Math.round(ih * hc.scale), 16, c.h);
+        let x, y;
+        if (hc.placed) {
+            x = clamp(Math.round(hc.x), 0, Math.max(0, c.w - w));
+            y = clamp(Math.round(hc.y), 0, Math.max(0, c.h - h));
+        } else {
+            const mr = this.evaBase('hud') || this.hudRect();
+            x = clamp(Math.round(mr.x + (mr.w - w) / 2), 0, Math.max(0, c.w - w));
+            y = st.turn_card === 'bottom'
+                ? clamp(Math.round(mr.y + mr.h - h - 8), 0, Math.max(0, c.h - h))
+                : clamp(Math.round(mr.y + 8), 0, Math.max(0, c.h - h));
+        }
+        return {
+            mode: hc.mode, placed: hc.placed, x, y, w, h, canvasW: c.w, canvasH: c.h,
+            scale: hc.scale, scalePct: Math.round(hc.scale * 100),
+            opacity: hc.opacity, bright: Math.round(hc.opacity * 100),
+            blackBg: hc.blackBg,
+            dx: Math.round(x + w / 2 - c.w / 2), dy: Math.round(y + h / 2 - c.h / 2),
+            active: ci.active
+        };
     }
 
     /* what the proxy builds layers from; the cluster keeps waze's own place until it is customised */
     layout() {
         const s = this.state;
+        const hudC = this.canvasOf('hud');
         /* the rectangle an EVA layout asked for, forced to zoom 1 and no turn; or what the owner set for it in the designer (kept whole) */
         const place = (which, over, own) => normaliseRect(which, own ? Object.assign({}, over, { custom: true, placed: true })
-            : Object.assign({}, s[which], { custom: true, placed: true, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 }, over));
+            : Object.assign({}, s[which], { custom: true, placed: true, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 }, over), which === 'hud' ? hudC : CANVAS.map);
         const overMap = this.evaRect('panel'), overHud = this.evaRect('hud');
         const map = overMap ? place('map', overMap, this.evaOwn('map')) : (s.map.custom ? s.map : null);
         const hud = overHud ? place('hud', overHud, this.evaOwn('hud')) : s.hud;
         const pm = this.evaPanelMap();
-        return { mode: s.mode, hud, map, native: this.waze.native(), hide: this.hideNow(), panelMap: pm };
+        return {
+            mode: s.mode, hud, map, native: this.waze.native(), hide: this.hideNow(), panelMap: pm,
+            virtualMap: this.virtualMapNow(), hudShown: this.hudShownNow(), hudCard: this.hudCardLayout()
+        };
     }
 
     /* While an EVA display that asked for it shows (EVA Comfort's map window, the EVA HUD Comfort's middle), the map of that display
@@ -315,7 +441,7 @@ class Daemon {
         if (!h) {
             return null;
         }
-        return this.evaOwn(which) || normaliseRect(which, Object.assign({}, this.state[which], { custom: true, placed: true, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 }, h.mapRect));
+        return this.evaOwn(which) || normaliseRect(which, Object.assign({}, this.state[which], { custom: true, placed: true, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 }, h.mapRect), this.canvasOf(which));
     }
 
     /* the designer changed the map of a display an EVA layout holds: kept for that layout, not for the display */
@@ -360,7 +486,7 @@ class Daemon {
     /* a change made here starts from the place waze-on-cluster has it at */
     adoptWazePlace(which) {
         if (which === 'hud' && !this.state.hud.placed && this.wazeHudPlace()) {
-            this.state.hud = normaliseRect('hud', Object.assign({}, this.hudRect(), { custom: this.state.hud.custom, placed: false }));
+            this.state.hud = normaliseRect('hud', Object.assign({}, this.hudRect(), { custom: this.state.hud.custom, placed: false }), this.canvasOf('hud'));
         }
     }
 
@@ -368,19 +494,25 @@ class Daemon {
      * map is shown, or as tall (its shape is the picture's), so a size set here is not stretched up. */
     hudWidthPct() {
         const r = this.state.hud;
-        return clamp(Math.round(Math.max(r.w, r.h * MAP_ASPECT) / CANVAS.hud.w * 100), 20, 100);
+        const c = this.canvasOf('hud');
+        return clamp(Math.round(Math.max(r.w, r.h * MAP_ASPECT) / c.w * 100), 20, 100);
     }
 
-    /* waze-on-cluster 0.9.0: the feeds the mode asks for, unless "follow" (its own app chooses). A short visit to its
+    /* waze-on-cluster 0.9.0+: the feeds the mode asks for, unless "follow" (its own app chooses). A short visit to its
      * control socket; if its app holds the socket (busy) this is asked again at the next look. */
     syncWaze() {
         const want = WAZE_MODE[this.state.mode];
         if (!want || !this.waze.native()) {
             return;
         }
-        const st = this.waze.status, cmds = [];
-        if (Number(st.cluster) !== want.cluster) {
-            cmds.push({ cmd: 'cluster', on: String(want.cluster) });
+        const st = this.waze.status;
+        if (st.bmw_route === 1 || st.bmw_route === true) {
+            return;
+        }
+        const wantCluster = this.virtualMapNow() ? 1 : want.cluster;
+        const cmds = [];
+        if (Number(st.cluster) !== wantCluster) {
+            cmds.push({ cmd: 'cluster', on: String(wantCluster) });
         }
         if (Number(st.hud) !== want.hud) {
             cmds.push({ cmd: 'hud', on: String(want.hud) });
@@ -407,8 +539,10 @@ class Daemon {
     wazeChanged() {
         this.syncWaze();
         const native = this.waze.native();
-        if (native !== this.wasNative) {
+        const virt = this.virtualMapNow();
+        if (native !== this.wasNative || virt !== this.wasVirtual) {
             this.wasNative = native;
+            this.wasVirtual = virt;
             try { this.proxy.update(); } catch (e) { this.note = `proxy: ${e.message}`; }
         }
         this.broadcast();
@@ -452,10 +586,17 @@ class Daemon {
 
     view() {
         const s = this.state;
-        return { ev: 'state', mode: s.mode, hud: rectView('hud', this.evaBase('hud') || this.hudRect()), map: rectView('map', this.evaBase('map') || s.map),
+        const hudC = this.canvasOf('hud');
+        return {
+            ev: 'state', mode: s.mode,
+            hud: rectView('hud', this.evaBase('hud') || this.hudRect(), hudC),
+            map: rectView('map', this.evaBase('map') || s.map, CANVAS.map),
+            hudCard: this.hudCardView(),
+            virtualMap: this.virtualMapNow(),
             connections: this.proxy.stats().connections, note: this.note || this.saveError,
             loaded: this.loaded, savedAt: this.savedAt || null, waze: this.waze.summary(),
-            eva: { hide: this.hideNow(), map: !!this.evaHold('map'), hud: !!this.evaHold('hud') } };
+            eva: { hide: this.hideNow(), map: !!this.evaHold('map'), hud: !!this.evaHold('hud') }
+        };
     }
 
     broadcast() {
@@ -466,6 +607,7 @@ class Daemon {
     handle(msg) {
         this.note = '';
         const which = msg.which === 'map' ? 'map' : 'hud';
+        const c = this.canvasOf(which);
         switch (msg.cmd) {
         case 'get':
             return;
@@ -475,13 +617,60 @@ class Daemon {
                 this.changed();
             }
             return;
+        case 'card': {
+            const hudC = this.canvasOf('hud');
+            const cur = this.state.hudCard;
+            const auto = !cur.placed ? this.hudCardView() : cur;
+            const moved = msg.x !== undefined || msg.y !== undefined;
+            const next = Object.assign({}, cur, moved ? { x: auto.x, y: auto.y, placed: true } : {});
+            if (CARD_MODES.indexOf(msg.mode) >= 0) { next.mode = msg.mode; }
+            if (msg.placed === false) { next.placed = false; }
+            if (msg.x !== undefined) { next.x = num(msg.x, next.x); }
+            if (msg.y !== undefined) { next.y = num(msg.y, next.y); }
+            if (msg.scale !== undefined) { next.scale = num(msg.scale, next.scale); }
+            if (msg.opacity !== undefined) { next.opacity = num(msg.opacity, next.opacity); }
+            if (typeof msg.blackBg === 'boolean') { next.blackBg = msg.blackBg; }
+            this.state.hudCard = normaliseHudCard(next, hudC);
+            this.changed();
+            return;
+        }
+        case 'waze': {
+            const cmds = [];
+            if (msg.hud_keep_shown !== undefined) {
+                cmds.push({ cmd: 'hud', hud_keep_shown: msg.hud_keep_shown ? '1' : '0' });
+            }
+            if (msg.hide_bmw_guidance !== undefined) {
+                cmds.push({ cmd: 'guide', hide: msg.hide_bmw_guidance ? 1 : 0 });
+            }
+            if (typeof msg.turn_card === 'string' && WAZE_CARD_MODES.indexOf(msg.turn_card) >= 0) {
+                cmds.push({ cmd: 'turn_card', mode: msg.turn_card });
+            }
+            if (msg.turn_card_size !== undefined) {
+                const pct = clamp(Math.round(num(msg.turn_card_size, 100) / 5) * 5, 75, 150);
+                cmds.push({ cmd: 'turn_card_size', pct });
+            }
+            if (msg.example === true) {
+                cmds.push({ cmd: 'maneuver', kind: 'left', distance: '200 m', road: 'Le Loi', if_idle: 1 });
+            } else if (msg.example === false) {
+                cmds.push({ cmd: 'maneuver', kind: 'none' });
+            }
+            if (cmds.length) {
+                this.control.send(cmds, (r) => {
+                    if (r === 'busy') {
+                        this.note = 'waze-on-cluster đang bận (đóng app Maps on cluster rồi thử lại)';
+                        this.broadcast();
+                    }
+                });
+            }
+            return;
+        }
         case 'adjust':
             if (this.evaHold(which)) {
-                this.setEvaRect(which, adjustRect(which, this.evaBase(which), msg));
+                this.setEvaRect(which, adjustRect(which, this.evaBase(which), msg, c));
                 return;
             }
             this.adoptWazePlace(which);
-            this.state[which] = adjustRect(which, this.state[which], msg);
+            this.state[which] = adjustRect(which, this.state[which], msg, c);
             this.changed();
             return;
         case 'rect': {
@@ -497,7 +686,7 @@ class Daemon {
                 if (focusMoved) {
                     next.zoom = EVA_FOCUS_ZOOM;
                 }
-                this.setEvaRect(which, normaliseRect(which, next));
+                this.setEvaRect(which, normaliseRect(which, next, c));
                 if (focusMoved) {
                     this.note = `EVA: the focus works from a zoom above 100 %, so the zoom is ${Math.round(EVA_FOCUS_ZOOM * 100)} % now (change it with the zoom slider)`;
                 }
@@ -514,26 +703,36 @@ class Daemon {
                     next[k] = num(msg[k], cur[k]);
                 }
             });
-            this.state[which] = normaliseRect(which, next);
+            this.state[which] = normaliseRect(which, next, c);
             this.changed();
             return;
         }
         case 'centre':
+            if (msg.which === 'card') {
+                this.state.hudCard = normaliseHudCard(Object.assign({}, this.state.hudCard, { placed: false }), this.canvasOf('hud'));
+                this.changed();
+                return;
+            }
             if (this.evaHold(which)) {
                 this.resetEvaRect(which);
                 return;
             }
             this.adoptWazePlace(which);
-            this.state[which] = centredRect(which, this.state[which]);
+            this.state[which] = centredRect(which, this.state[which], c);
             this.changed();
             return;
         case 'reset':
+            if (msg.which === 'card') {
+                this.state.hudCard = defaultHudCard(this.canvasOf('hud'));
+                this.changed();
+                return;
+            }
             if ((msg.which === 'hud' || msg.which === 'map') && this.evaHold(msg.which)) {
                 this.resetEvaRect(msg.which);
                 return;
             }
             if (msg.which === 'hud' || msg.which === 'map') {
-                this.state[msg.which] = defaultRect(msg.which);
+                this.state[msg.which] = defaultRect(msg.which, this.canvasOf(msg.which));
             } else {
                 this.state = Object.assign(defaultState(), { mode: this.state.mode });
             }

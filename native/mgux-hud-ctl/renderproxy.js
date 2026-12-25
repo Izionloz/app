@@ -26,6 +26,7 @@ const fs = require('fs');
 
 const DUP = 1000000;                 /* the second layer's ref = the map's ref + DUP */
 const FX = 2 * DUP;                  /* a map layer's soft-edge layer: its ref + FX */
+const CARD_HUD = 3 * DUP;            /* the turn card mirrored onto the HUD: card's ref + CARD_HUD */
 /* The soft edges: an effect layer just above the HUD map, black, opaque at the map's sides and clear inside it
  * (u_f: the fade's width as a part of the width and height). The renderer blends quads with their alpha, and
  * black is no light on the HUD, so the map fades into the glass instead of ending in a square. */
@@ -87,6 +88,95 @@ function jsonMsg(obj) {
     return frame(0x4A, Buffer.from(JSON.stringify(obj), 'utf8'));
 }
 
+/* Parses cluster-render's hello targets string ("map:1088x480,panel:1920x720,hud:800x480"). */
+function parseTargets(str) {
+    const out = {};
+    if (typeof str !== 'string') {
+        return out;
+    }
+    str.split(',').forEach((part) => {
+        const m = /^([^:]+):(\d+)x(\d+)$/.exec(part.trim());
+        if (m) {
+            out[m[1]] = { w: Number(m[2]), h: Number(m[3]) };
+        }
+    });
+    return out;
+}
+
+/* Darkens waze-on-cluster's dark-slate turn-card plate (16, 20, 28) to pure black (0, 0, 0) while preserving alpha
+ * and bright arrow/text pixels: on a windshield HUD black emits no light over empty glass, yet its alpha still dims
+ * the map behind the card so text stays readable. */
+function hudCardPixels(src, blackBg) {
+    if (!blackBg) {
+        return src;
+    }
+    const out = Buffer.allocUnsafe(src.length);
+    for (let i = 0; i + 3 < src.length; i += 4) {
+        const r = src[i], g = src[i + 1], b = src[i + 2];
+        out[i] = r <= 18 ? 0 : Math.min(255, Math.round((r - 18) * 255 / 237));
+        out[i + 1] = g <= 22 ? 0 : Math.min(255, Math.round((g - 22) * 255 / 233));
+        out[i + 2] = b <= 30 ? 0 : Math.min(255, Math.round((b - 30) * 255 / 225));
+        out[i + 3] = src[i + 3];
+    }
+    return out;
+}
+
+/* Applies a cluster-render image F frame body (whole or dirty rects) into an RGBA8 shadow buffer (iw x ih x 4). */
+function applyImageFrame(dst, iw, ih, body) {
+    if (!dst || !body || body.length < 14) {
+        return false;
+    }
+    const nrects = body.readUInt16LE(12);
+    const pxOff = 14 + nrects * 8;
+    if (body.length < pxOff) {
+        return false;
+    }
+    if (nrects === 0) {
+        if (body.length - pxOff !== dst.length) {
+            return false;
+        }
+        body.copy(dst, 0, pxOff);
+        return true;
+    }
+    let cur = pxOff;
+    for (let i = 0; i < nrects; i++) {
+        const ro = 14 + i * 8;
+        const rx = body.readUInt16LE(ro), ry = body.readUInt16LE(ro + 2);
+        const rw = body.readUInt16LE(ro + 4), rh = body.readUInt16LE(ro + 6);
+        const need = rw * rh * 4;
+        if (rx + rw > iw || ry + rh > ih || cur + need > body.length) {
+            return false;
+        }
+        const rowBytes = rw * 4;
+        for (let yy = 0; yy < rh; yy++) {
+            const dstOff = ((ry + yy) * iw + rx) * 4;
+            body.copy(dst, dstOff, cur, cur + rowBytes);
+            cur += rowBytes;
+        }
+    }
+    return true;
+}
+
+/* Encodes a whole-image F frame (rect_count = 0) for `ref`. */
+function wholeImageFrame(ref, frameId, pixels) {
+    const head = Buffer.alloc(14);
+    head.writeUInt32LE(ref >>> 0, 0);
+    head.writeUInt32LE(frameId >>> 0, 4);
+    head.writeUInt32LE(0, 8);
+    head.writeUInt16LE(0, 12);
+    return frame(0x46, Buffer.concat([head, pixels]));
+}
+
+/* Rewrites an incoming image F frame body for `ref`, applying blackBg transform to its pixel payload when enabled. */
+function rewriteImageFrame(ref, body, blackBg) {
+    const nrects = body.readUInt16LE(12);
+    const pxOff = 14 + nrects * 8;
+    const head = Buffer.from(body.slice(0, pxOff));
+    head.writeUInt32LE(ref >>> 0, 0);
+    const px = hudCardPixels(body.slice(pxOff), blackBg);
+    return frame(0x46, Buffer.concat([head, px]));
+}
+
 /* Splits a byte stream into whole messages {type, body, raw}. A frame of several MB comes in many
  * socket chunks: they are kept in a list and joined once the whole message is there, not re-copied
  * on every chunk. */
@@ -142,11 +232,12 @@ class Splitter {
 }
 
 class Link {
-    /* One waze connection and its upstream. `settings()` gives the wanted layout. */
-    constructor(client, upstreamPath, getLayout, log) {
+    /* One waze connection and its upstream. `getLayout()` gives the wanted layout. */
+    constructor(client, upstreamPath, getLayout, log, proxy) {
         this.client = client;
         this.getLayout = getLayout;
         this.log = log;
+        this.proxy = proxy || null;
         this.up = net.connect(upstreamPath);
         this.upReady = false;
         this.pending = [];                 /* client bytes before the upstream connected */
@@ -157,6 +248,19 @@ class Link {
         this.ref = null;
         this.actual = {};                  /* ref -> { target, rect: key } */
         this.lastFrame = null;
+        this.virtualMap = false;           /* cluster feed parked virtually so waze keeps rendering turn card for HUD */
+        this.cardRef = null;               /* waze's turn card image layer ref (0.15.0+) */
+        this.cardBase = null;
+        this.cardCur = null;
+        this.cardW = 0;
+        this.cardH = 0;
+        this.cardBuf = null;               /* shadow RGBA8 buffer for full replay across dirty rects */
+        this.cardHasPixels = false;
+        this.cardFrameId = 0;
+        this.cardClusterLive = false;
+        this.cardHudLive = false;
+        this.cardHudPlace = '';
+        this.cardHudBlackBg = true;
         this.closed = false;
         this.reapplyOnFrame = false;       /* send the whole layout again with the next frame */
         this.layerStates = {};             /* ref -> the renderer's last layer state, to see it change */
@@ -192,13 +296,18 @@ class Link {
         if (this.closed) {
             return;
         }
+        const hadCard = this.cardRef !== null;
         this.closed = true;
+        this.cardRef = null;
         this.timers.forEach((t) => clearTimeout(t));
         this.timers = [];
         try { this.client.destroy(); } catch (e) { /* gone */ }
         try { this.up.destroy(); } catch (e) { /* gone */ }
         if (this.onClose) {
             this.onClose(this);
+        }
+        if (hadCard && this.proxy) {
+            this.proxy.notifyCard();
         }
     }
 
@@ -241,11 +350,45 @@ class Link {
         }
     }
 
+    /* Tells waze-on-cluster its cluster map is parked/waiting: waze stops sending cluster video frames
+     * (MapFeed::unseen() == true) while still rendering the turn card for the HUD. */
+    sendSyntheticParked() {
+        if (this.ref === null || this.closed) {
+            return;
+        }
+        this.toClient(jsonMsg({ ev: 'target', target: MAP, state: 'parked', holder: 'stock', reason: 'parked behind stock' }));
+        this.toClient(jsonMsg({ ev: 'layer', ref: this.ref, state: 'waiting', reason: 'parked behind stock' }));
+    }
+
+    wantsHudCard(L) {
+        const hc = L && L.hudCard;
+        if (!hc || !hc.on) {
+            return false;
+        }
+        const hudShown = L.hudShown !== undefined
+            ? !!L.hudShown
+            : (L.mode === HUD || L.mode === 'both' || (this.proxy && this.proxy.hasHudVideo()));
+        return !!(hudShown || hc.alone);
+    }
+
     /* ---- server -> waze ---- */
     onUp(m) {
         if (m.type === 0x4A) {
             let j = null;
             try { j = JSON.parse(m.body.toString('utf8')); } catch (e) { j = null; }
+            if (j && j.ev === 'hello') {
+                if (this.proxy && typeof j.targets === 'string') {
+                    this.proxy.handleTargets(parseTargets(j.targets));
+                }
+                /* Node's net.Socket cannot forward SCM_RIGHTS file descriptors for shm frames: stripping
+                 * shm_frames/bin_slot makes waze-on-cluster send standard F frames over the socket cleanly. */
+                if (j.shm_frames || j.bin_slot) {
+                    delete j.shm_frames;
+                    delete j.bin_slot;
+                    this.toClient(jsonMsg(j));
+                    return;
+                }
+            }
             if (j && typeof j.ref === 'number' && this.actual[j.ref] && typeof j.state === 'string'
                 && this.layerStates[j.ref] !== j.state) {
                 /* one of our layers changed state (made, shown, the slot taken back...): the layout again */
@@ -253,7 +396,17 @@ class Link {
                 this.reapplySoon(150);
             }
             if (j && typeof j.ref === 'number' && j.ref >= DUP) {
-                return;                               /* the extra layer is ours */
+                return;                               /* the extra layer (DUP, FX, CARD_HUD) is ours */
+            }
+            /* While the cluster map is virtually parked, suppress real map target/layer events so waze stays parked. */
+            if (this.virtualMap && j && ((j.ev === 'target' && j.target === MAP) || (j.ev === 'layer' && j.ref === this.ref))) {
+                return;
+            }
+            /* While EVA hides the cluster map, rewriting "hidden" -> parked/waiting keeps waze rendering the turn card for HUD. */
+            if (j && j.ev === 'layer' && j.ref === this.ref && j.state === 'hidden'
+                && this.base && this.base.target === MAP && this.hidden(MAP) && this.wantsHudCard(this.getLayout())) {
+                this.sendSyntheticParked();
+                return;
             }
         }
         this.toClient(m.raw);
@@ -263,10 +416,26 @@ class Link {
     onClient(m) {
         if (m.type === 0x46 && this.ref !== null && m.body.length >= 4 && m.body.readUInt32LE(0) === this.ref) {
             this.lastFrame = m.raw;
+            if (this.virtualMap) {
+                return;
+            }
             Object.keys(this.actual).forEach((r) => this.sendFrame(Number(r), m.raw));
             if (this.reapplyOnFrame) {
                 this.reapplyOnFrame = false;
                 this.reapply();
+            }
+            return;
+        }
+        if (m.type === 0x46 && this.cardRef !== null && m.body.length >= 14 && m.body.readUInt32LE(0) === this.cardRef) {
+            if (applyImageFrame(this.cardBuf, this.cardW, this.cardH, m.body)) {
+                this.cardHasPixels = true;
+                this.cardFrameId++;
+            }
+            if (this.cardClusterLive) {
+                this.toUp(m.raw);
+            }
+            if (this.cardHudLive) {
+                this.toUp(rewriteImageFrame(this.cardRef + CARD_HUD, m.body, this.cardHudBlackBg));
             }
             return;
         }
@@ -286,10 +455,59 @@ class Link {
             this.ref = j.ref;
             this.actual = {};
             this.lastFrame = null;
+            this.virtualMap = false;
             this.reconcile();
             return;
         }
+        if (j.op === 'layer' && j.kind === 'image') {
+            this.dropCardLayers();
+            this.cardRef = j.ref;
+            this.cardBase = j;
+            this.cardCur = Object.assign({}, j);
+            this.cardW = typeof j.iw === 'number' && j.iw > 0 ? j.iw : (typeof j.w === 'number' && j.w > 0 ? j.w : 360);
+            this.cardH = typeof j.ih === 'number' && j.ih > 0 ? j.ih : (typeof j.h === 'number' && j.h > 0 ? j.h : 56);
+            this.cardBuf = Buffer.alloc(this.cardW * this.cardH * 4);
+            this.cardHasPixels = false;
+            this.cardFrameId = 0;
+            this.reconcileCard();
+            if (this.proxy) {
+                this.proxy.notifyCard();
+            }
+            return;
+        }
+        if (this.cardRef !== null && j.ref === this.cardRef) {
+            if (j.op === 'drop') {
+                this.dropCardLayers();
+                this.cardRef = null;
+                this.cardBase = null;
+                this.cardCur = null;
+                this.cardBuf = null;
+                this.cardHasPixels = false;
+                if (this.proxy) {
+                    this.proxy.notifyCard();
+                }
+                return;
+            }
+            if (j.op === 'set') {
+                Object.keys(j).forEach((k) => {
+                    if (k !== 'op' && k !== 'ref') {
+                        this.cardCur[k] = j[k];
+                    }
+                });
+                if (this.cardClusterLive) {
+                    this.toUp(m.raw);
+                }
+                this.reconcileCard();
+                return;
+            }
+        }
         if (this.ref !== null && j.ref === this.ref) {
+            if (j.op === 'repeat') {
+                if (!this.virtualMap) {
+                    Object.keys(this.actual).forEach((r) => this.toUp(jsonMsg({ op: 'repeat', ref: Number(r) })));
+                }
+                return;
+            }
             if (j.op === 'drop') {
                 Object.keys(this.actual).forEach((r) => this.toUp(jsonMsg({ op: 'drop', ref: Number(r) })));
                 Object.keys(this.fx).forEach((r) => this.toUp(jsonMsg({ op: 'drop', ref: Number(r) })));
@@ -299,6 +517,7 @@ class Link {
                 this.cur = null;
                 this.ref = null;
                 this.lastFrame = null;
+                this.virtualMap = false;
                 return;
             }
             if (j.op === 'set') {
@@ -307,6 +526,10 @@ class Link {
                         this.cur[k] = j[k];
                     }
                 });
+                if (this.virtualMap) {
+                    this.sendSyntheticParked();
+                    return;
+                }
                 if (j.visible !== undefined) {
                     /* the soft edges show and hide with the map (a black frame must not hold the HUD alone) */
                     Object.keys(this.fx).forEach((r) => this.toUp(jsonMsg({ op: 'set', ref: Number(r), visible: this.hidden(this.fx[r].target) ? 0 : j.visible })));
@@ -336,6 +559,104 @@ class Link {
         this.toUp(m.raw);
     }
 
+    dropCardLayers() {
+        if (this.cardClusterLive && this.cardRef !== null) {
+            this.toUp(jsonMsg({ op: 'drop', ref: this.cardRef }));
+        }
+        if (this.cardHudLive && this.cardRef !== null) {
+            this.toUp(jsonMsg({ op: 'drop', ref: this.cardRef + CARD_HUD }));
+        }
+        this.cardClusterLive = false;
+        this.cardHudLive = false;
+        this.cardHudPlace = '';
+    }
+
+    reconcileCard() {
+        if (this.cardRef === null || !this.cardBase || this.closed) {
+            return;
+        }
+        const L = this.getLayout();
+        const cardTarget = this.cardBase.target || MAP;
+        const wantCluster = !this.virtualMap && !L.panelMap && !this.hidden(cardTarget);
+        if (wantCluster && !this.cardClusterLive) {
+            this.toUp(jsonMsg(this.cardCur));
+            this.cardClusterLive = true;
+            if (this.cardHasPixels) {
+                this.toUp(wholeImageFrame(this.cardRef, ++this.cardFrameId, this.cardBuf));
+            }
+        } else if (!wantCluster && this.cardClusterLive) {
+            this.toUp(jsonMsg({ op: 'drop', ref: this.cardRef }));
+            this.cardClusterLive = false;
+        }
+
+        const hc = L.hudCard;
+        const wantHud = this.wantsHudCard(L);
+        if (!wantHud) {
+            if (this.cardHudLive) {
+                this.toUp(jsonMsg({ op: 'drop', ref: this.cardRef + CARD_HUD }));
+                this.cardHudLive = false;
+                this.cardHudPlace = '';
+            }
+            return;
+        }
+
+        const hudShown = L.hudShown !== undefined
+            ? !!L.hudShown
+            : (L.mode === HUD || L.mode === 'both' || (this.proxy && this.proxy.hasHudVideo()));
+        const cw = this.fullW(HUD), ch = this.fullH(HUD);
+        const scale = typeof hc.scale === 'number' ? hc.scale : (cw < 600 ? 0.75 : 0.9);
+        const w = Math.max(1, Math.min(cw, Math.round(this.cardW * scale)));
+        const h = Math.max(1, Math.min(ch, Math.round(this.cardH * scale)));
+        let x, y;
+        if (hc.placed) {
+            x = Math.max(0, Math.min(cw - w, Math.round(typeof hc.x === 'number' ? hc.x : 0)));
+            y = Math.max(0, Math.min(ch - h, Math.round(typeof hc.y === 'number' ? hc.y : 0)));
+        } else {
+            const mr = (L.hud && L.hud.placed)
+                ? L.hud
+                : ((this.proxy && this.proxy.hudPlace()) || L.hud || { x: Math.round((cw - Math.min(cw, 456)) / 2), y: Math.round((ch - Math.min(ch, 202)) / 2), w: Math.min(cw, 456), h: Math.min(ch, 202) });
+            x = Math.max(0, Math.min(cw - w, Math.round(mr.x + (mr.w - w) / 2)));
+            const atBottom = hc.position === 'bottom';
+            y = atBottom
+                ? Math.max(0, Math.min(ch - h, Math.round(mr.y + mr.h - h - 8)))
+                : Math.max(0, Math.min(ch - h, Math.round(mr.y + 8)));
+        }
+        const opacity = typeof hc.opacity === 'number' ? Math.round(hc.opacity * 1000) / 1000 : 1;
+        const contend = hudShown ? 0 : 1;
+        const yld = hudShown ? 1 : (hc.keepShown ? 0 : 1);
+        const visible = this.hidden(HUD) || this.cardCur.visible === 0 || this.cardCur.visible === false ? 0 : 1;
+        const blackBg = hc.blackBg !== false;
+        const fields = { x, y, w, h, opacity, visible, contend, yield: yld };
+        const placeKey = JSON.stringify(fields);
+        const href = this.cardRef + CARD_HUD;
+
+        if (!this.cardHudLive) {
+            const msg = Object.assign({
+                op: 'layer', ref: href, target: HUD, kind: 'image', class: 'content', z: 5,
+                iw: this.cardW, ih: this.cardH, fps: 5, sampling: 'bilinear', guide_hold: 1,
+                sx: 1, sy: 1, rotate: 0
+            }, fields);
+            this.toUp(jsonMsg(msg));
+            this.cardHudLive = true;
+            this.cardHudPlace = placeKey;
+            this.cardHudBlackBg = blackBg;
+            if (this.cardHasPixels) {
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, blackBg)));
+            }
+            return;
+        }
+        if (this.cardHudPlace !== placeKey) {
+            this.toUp(jsonMsg(Object.assign({ op: 'set', ref: href }, fields)));
+            this.cardHudPlace = placeKey;
+        }
+        if (this.cardHudBlackBg !== blackBg) {
+            this.cardHudBlackBg = blackBg;
+            if (this.cardHasPixels) {
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, blackBg)));
+            }
+        }
+    }
+
     sendFrame(ref, raw) {
         if (ref === this.ref) {
             this.toUp(raw);
@@ -359,7 +680,7 @@ class Link {
             fx: focusOf(rect, 'fx'), fy: focusOf(rect, 'fy'), fe: target === HUD && rect && typeof rect.fe === 'number' ? rect.fe : 0,
             /* hide: the EVA cluster app shows, and a layer of this target shown would hold the slot (the HUD, while the panel
              * shares its scene; the cluster's map, when the panel has the map's scene so that the HUD can show with it) */
-            hide: L.hide === target });
+            hide: this.hidden(target) });
         /* EVA Comfort draws the cluster's map in the panel's scene (L.panelMap, panel pixels): the BMW cluster shows the map slot only in its
          * map view, the panel is always there. Only the cluster's map moves; the HUD's, if waze draws one, stays. */
         if (L.panelMap && this.base.target !== HUD && L.mode !== HUD) {
@@ -389,7 +710,7 @@ class Link {
             return { w: d.rect.w, h: d.rect.h };
         }
         const b = d.target === this.base.target ? Object.assign({}, this.base, this.cur) : {};
-        return { w: typeof b.w === 'number' ? b.w : this.fullW(d.target), h: typeof b.h === 'number' ? b.h : this.fullH() };
+        return { w: typeof b.w === 'number' ? b.w : this.fullW(d.target), h: typeof b.h === 'number' ? b.h : this.fullH(d.target) };
     }
 
     /* `visible` only when the HUD layer is hidden for the EVA cluster, or shown again after that */
@@ -435,9 +756,29 @@ class Link {
      * frame replayed). A changed rectangle, zoom, turn, focus or brightness is a `set` (cluster-render takes any
      * layer field in a `set`), so the map does not blink while they move. */
     reconcile() {
-        if (this.ref === null || !this.base || this.closed) {
+        if (this.closed) {
             return;
         }
+        if (this.ref === null || !this.base) {
+            this.reconcileCard();
+            return;
+        }
+        const L = this.getLayout();
+        const wantVirtual = !!(L.virtualMap && this.base.target === MAP && !L.panelMap);
+        if (wantVirtual) {
+            Object.keys(this.actual).forEach((r) => this.toUp(jsonMsg({ op: 'drop', ref: Number(r) })));
+            Object.keys(this.fx).forEach((r) => this.toUp(jsonMsg({ op: 'drop', ref: Number(r) })));
+            this.actual = {};
+            this.fx = {};
+            const entered = !this.virtualMap;
+            this.virtualMap = true;
+            if (entered) {
+                this.sendSyntheticParked();
+            }
+            this.reconcileCard();
+            return;
+        }
+        this.virtualMap = false;
         const want = this.desired();
         let made = false;
         const wantRefs = {};
@@ -487,6 +828,7 @@ class Link {
             made = true;
         });
         this.syncFx(want, false);
+        this.reconcileCard();
         if (made) {
             /* a layer made at start-up could keep only part of its place (seen on the car: the height was the
              * default until any setting was touched): the whole layout is sent again as a `set` with the first
@@ -510,7 +852,7 @@ class Link {
 
     /* Every layer gets its whole place (when it has a rectangle) and look again in one `set`. */
     reapply() {
-        if (this.ref === null || !this.base || this.closed) {
+        if (this.ref === null || !this.base || this.closed || this.virtualMap) {
             return;
         }
         this.desired().forEach((d) => {
@@ -525,6 +867,7 @@ class Link {
             this.toUp(jsonMsg(msg));
         });
         this.syncFx(this.desired(), true);
+        this.reconcileCard();
     }
 
     /* The soft-edge layer of each HUD map that has soft edges: made, moved, changed or dropped with it. */
@@ -611,8 +954,19 @@ class Link {
         return Math.round((typeof this.cur.opacity === 'number' ? this.cur.opacity : 1) * d.opacity * 1000) / 1000;
     }
 
-    fullW(target) { return target === HUD ? 800 : 1088; }
-    fullH() { return 480; }
+    fullW(target) {
+        if (target === HUD) {
+            return (this.proxy && this.proxy.hudSize && this.proxy.hudSize.w) || 800;
+        }
+        return 1088;
+    }
+
+    fullH(target) {
+        if (target === HUD) {
+            return (this.proxy && this.proxy.hudSize && this.proxy.hudSize.h) || 480;
+        }
+        return 480;
+    }
 }
 
 class RenderProxy {
@@ -621,14 +975,33 @@ class RenderProxy {
         this.upstream = opts.upstream;
         this.getLayout = opts.getLayout;
         this.log = opts.log || (() => {});
+        this.onTargets = opts.onTargets || null;
+        this.onCardChange = opts.onCardChange || null;
+        this.hudSize = { w: 800, h: 480 };
         this.links = new Set();
         this.server = null;
+    }
+
+    handleTargets(targets) {
+        if (targets && targets.hud && targets.hud.w > 0 && targets.hud.h > 0) {
+            const changed = targets.hud.w !== this.hudSize.w || targets.hud.h !== this.hudSize.h;
+            this.hudSize = { w: targets.hud.w, h: targets.hud.h };
+            if (changed && this.onTargets) {
+                try { this.onTargets(targets); } catch (e) { /* keep running */ }
+            }
+        }
+    }
+
+    notifyCard() {
+        if (this.onCardChange) {
+            try { this.onCardChange(this.cardInfo()); } catch (e) { /* keep running */ }
+        }
     }
 
     start(gid) {
         try { fs.unlinkSync(this.sock); } catch (e) { /* none */ }
         this.server = net.createServer((client) => {
-            const link = new Link(client, this.upstream, this.getLayout, this.log);
+            const link = new Link(client, this.upstream, this.getLayout, this.log, this);
             link.onClose = (l) => this.links.delete(l);
             this.links.add(link);
         });
@@ -661,6 +1034,28 @@ class RenderProxy {
         return { connections: this.links.size };
     }
 
+    hasHudVideo() {
+        for (const l of this.links) {
+            if (l.base && l.base.target === HUD && !l.closed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    hasCard() {
+        return this.cardInfo().active;
+    }
+
+    cardInfo() {
+        for (const l of this.links) {
+            if (l.cardRef !== null && !l.closed) {
+                return { active: true, iw: l.cardW, ih: l.cardH };
+            }
+        }
+        return { active: false, iw: 360, ih: 56 };
+    }
+
     /* where waze-on-cluster has its own HUD layer (0.9.0: its feed of its own), null when there is none */
     hudPlace() {
         for (const l of this.links) {
@@ -675,4 +1070,4 @@ class RenderProxy {
     }
 }
 
-module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, FEATHER_FS, pivot };
+module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, CARD_HUD, FEATHER_FS, pivot, parseTargets, hudCardPixels, applyImageFrame };

@@ -6,13 +6,13 @@
             "id": "mgux-hud-ctl",
             "kind": "tool",
             "title": "HUD map (background service)",
-            "description": "Installed with HUD map: keeps the HUD map's and the cluster map's size, place, brightness, soft edges, zoom and rotation, and puts the map where HUD map says",
-            "version": "2.18.1",
+            "description": "Installed with HUD map: keeps the HUD map's, HUD turn card's and cluster map's size, place, brightness, soft edges, zoom and rotation, supports waze-on-cluster up to 0.21.1, and mirrors the turn card onto the windshield HUD",
+            "version": "2.19.0",
             "artifact": {
-                "name": "mgux-hud-ctl@2.18.1.tgz",
-                "size": 20483,
-                "sha256": "c748f7f398593ad6ea027f8b7815090e520cce4a742ceee0b6acbb6c093dde1d",
-                "url": "https://github.com/Izionloz/app/releases/download/mgux-hud-ctl%402.18.1/mgux-hud-ctl%402.18.1.tgz"
+                "name": "mgux-hud-ctl@2.19.0.tgz",
+                "size": 26646,
+                "sha256": "114cd6589136c201d1f38a4e2797fcce2eb366094e3722781698523e46a7b55b",
+                "url": "https://github.com/Izionloz/app/releases/download/mgux-hud-ctl%402.19.0/mgux-hud-ctl%402.19.0.tgz"
             },
             "requires": {
                 "mgu-deploy": "0.4.0"
@@ -27,16 +27,16 @@
             "id": "hud_designer",
             "kind": "app",
             "title": "HUD map",
-            "description": "The CarPlay map on the HUD and the cluster: where it shows, its size, brightness, soft edges, zoom, rotation and zoom focus, by touch or with the iDrive controller; kept across restarts",
-            "version": "1.6.1",
+            "description": "The CarPlay map and turn card on the HUD and the cluster: where they show, size, place, brightness, soft edges, zoom, rotation and zoom focus, by touch or with the iDrive controller; kept across restarts",
+            "version": "1.7.0",
             "artifact": {
-                "name": "hud_designer@1.6.1.tgz",
-                "size": 871451,
-                "sha256": "2de98702c90c7d57a35d5bdcc7b844393ef5eede3d75cfcd48610c4e34a7ff28",
-                "url": "https://github.com/Izionloz/app/releases/download/hud_designer%401.6.1/hud_designer%401.6.1.tgz"
+                "name": "hud_designer@1.7.0.tgz",
+                "size": 875990,
+                "sha256": "2366fe795de09b355d49ee9acbb7d3c07fd85f4f1360bc51d4b0ef4800c7a139",
+                "url": "https://github.com/Izionloz/app/releases/download/hud_designer%401.7.0/hud_designer%401.7.0.tgz"
             },
             "requires": {
-                "mgux-hud-ctl": "2.18.1"
+                "mgux-hud-ctl": "2.19.0"
             },
             "mguHmi": [
                 "ID7"
@@ -60,7 +60,7 @@
             ],
             "uninstallable": true,
             "requires": {
-                "mgux-hud-ctl": "2.18.1"
+                "mgux-hud-ctl": "2.19.0"
             }
         },
         {

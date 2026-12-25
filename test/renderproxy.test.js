@@ -523,3 +523,284 @@ test('proxy: every designer setting on the HUD map (size, place, zoom, turn, foc
         r.close();
     }
 });
+
+/* helper: build a cluster-render F image frame (whole when rects is empty, else dirty rects) */
+function imageFrameMsg(ref, frameId, rects, pixels) {
+    const head = Buffer.alloc(14 + rects.length * 8);
+    head.writeUInt32LE(ref, 0);
+    head.writeUInt32LE(frameId >>> 0, 4);
+    head.writeUInt32LE(0, 8);
+    head.writeUInt16LE(rects.length, 12);
+    rects.forEach((rc, i) => {
+        const off = 14 + i * 8;
+        head.writeUInt16LE(rc.x, off);
+        head.writeUInt16LE(rc.y, off + 2);
+        head.writeUInt16LE(rc.w, off + 4);
+        head.writeUInt16LE(rc.h, off + 6);
+    });
+    return frame(0x46, Buffer.concat([head, pixels]));
+}
+
+/* two-way rig: captures both upstream messages (to cluster-render) and downstream events (to waze-on-cluster) */
+function rig2(layout, opts) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hudproxy2-'));
+    const upSock = path.join(dir, 'up.sock');
+    const proxySock = path.join(dir, 'proxy.sock');
+    const upMsgs = [], downMsgs = [];
+    let upConn = null, onUp = () => {}, onDown = () => {};
+    const upServer = net.createServer((c) => {
+        upConn = c;
+        const sp = new Splitter((m) => { upMsgs.push(m); onUp(); }, () => {});
+        c.on('data', (d) => sp.push(d));
+    });
+    const proxy = new RenderProxy(Object.assign({ sock: proxySock, upstream: upSock, getLayout: () => layout }, opts || {}));
+    return new Promise((resolve) => upServer.listen(upSock, () => {
+        proxy.start(null);
+        proxy.server.on('listening', () => {
+            const waze = net.connect(proxySock);
+            const dsp = new Splitter((m) => { downMsgs.push(m); onDown(); }, () => {});
+            waze.on('data', (d) => dsp.push(d));
+            waze.on('connect', () => {
+                const waitConn = () => {
+                    if (upConn) {
+                        resolve({
+                            waze, upConn, proxy, upMsgs, downMsgs,
+                            waitUp(n) {
+                                return new Promise((res, rej) => {
+                                    const t = setTimeout(() => rej(new Error(`waitUp(${n}) timed out at ${upMsgs.length}`)), 1500);
+                                    onUp = () => { if (upMsgs.length >= n) { clearTimeout(t); res(); } };
+                                    onUp();
+                                });
+                            },
+                            waitDown(n) {
+                                return new Promise((res, rej) => {
+                                    const t = setTimeout(() => rej(new Error(`waitDown(${n}) timed out at ${downMsgs.length}`)), 1500);
+                                    onDown = () => { if (downMsgs.length >= n) { clearTimeout(t); res(); } };
+                                    onDown();
+                                });
+                            },
+                            close() {
+                                waze.destroy();
+                                if (upConn) { upConn.destroy(); }
+                                proxy.server.close();
+                                upServer.close();
+                                fs.rmSync(dir, { recursive: true, force: true });
+                            }
+                        });
+                    } else {
+                        setTimeout(waitConn, 10);
+                    }
+                };
+                waitConn();
+            });
+        });
+    }));
+}
+
+test('proxy 0.21: hello strips shm_frames/bin_slot, tracks HUD canvas size, and repeat fans out to duplicate layers', async () => {
+    let seenTargets = null;
+    const layout = { mode: 'both', native: false, hud: { x: 20, y: 10, w: 300, h: 132, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0 }, map: null };
+    const r = await rig2(layout, { onTargets: (t) => { seenTargets = t; } });
+    try {
+        r.upConn.write(jsonMsg({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720,hud:480x240',
+            repeat: 1, fresh_ms: 1, shm_frames: 1, bin_slot: 1, host_card: 1 }));
+        await r.waitDown(1);
+        const hello = JSON.parse(r.downMsgs[0].body.toString());
+        assert.strictEqual(hello.ev, 'hello');
+        assert.strictEqual(hello.repeat, 1);
+        assert.strictEqual(hello.fresh_ms, 1);
+        assert.strictEqual(hello.host_card, 1);
+        assert.ok(!hello.shm_frames, 'shm_frames stripped so waze-on-cluster uses F frames');
+        assert.ok(!hello.bin_slot, 'bin_slot stripped');
+        assert.deepStrictEqual(r.proxy.hudSize, { w: 480, h: 240 });
+        assert.deepStrictEqual(seenTargets.hud, { w: 480, h: 240 });
+
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'video', ref: 3, target: 'map', x: 0, y: 0, w: 1088, h: 480 }));
+        await r.waitUp(2);
+        const n = r.upMsgs.length;
+        r.waze.write(jsonMsg({ op: 'repeat', ref: 3 }));
+        await r.waitUp(n + 2);
+        const reps = jsonOf(r.upMsgs, n).filter((j) => j.op === 'repeat');
+        assert.deepStrictEqual(reps.map((j) => j.ref).sort(), [3, 3 + DUP].sort());
+    } finally {
+        r.close();
+    }
+});
+
+test('proxy 0.21: mirrors cluster turn card image layer to HUD with blackBg plate transform, dirty-rect replay, live move and drop', async () => {
+    const { CARD_HUD } = require('../native/mgux-hud-ctl/renderproxy.js');
+    const layout = {
+        mode: 'both', native: true, hide: null, hudShown: true,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0.15, placed: true },
+        map: null,
+        hudCard: { on: true, placed: false, x: 238, y: 112, scale: 0.9, opacity: 0.85, blackBg: true, alone: false, position: 'top' }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'video', ref: 1, target: 'map', x: 0, y: 0, w: 1088, h: 480, visible: 1 }));
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', class: 'content', z: 1,
+            x: 364, y: 16, w: 360, h: 56, iw: 4, ih: 2, fps: 5, sampling: 'bilinear', contend: 0, guide_hold: 1, yield: 1 }));
+        /* 4x2 RGBA image: pixel 0 = dark plate (16,20,28,224), pixel 1 = white arrow (255,255,255,255), rest dark plate */
+        const px = Buffer.alloc(4 * 2 * 4);
+        for (let i = 0; i < 8; i++) {
+            px[i * 4] = 16; px[i * 4 + 1] = 20; px[i * 4 + 2] = 28; px[i * 4 + 3] = 224;
+        }
+        px[4] = 255; px[5] = 255; px[6] = 255; px[7] = 255;
+        r.waze.write(imageFrameMsg(2, 1, [], px));
+        await r.waitUp(5);
+
+        const msgs = jsonOf(r.upMsgs, 0);
+        const clusterCard = msgs.find((j) => j.op === 'layer' && j.ref === 2);
+        const hudCard = msgs.find((j) => j.op === 'layer' && j.ref === 2 + CARD_HUD);
+        assert.ok(clusterCard, 'cluster card forwarded');
+        assert.ok(hudCard, 'HUD card mirrored');
+        assert.strictEqual(hudCard.target, 'hud');
+        assert.strictEqual(hudCard.kind, 'image');
+        assert.strictEqual(hudCard.z, 5, 'above HUD map (z 0) and soft edges (z 1)');
+        assert.strictEqual(hudCard.opacity, 0.85);
+        assert.strictEqual(hudCard.contend, 0);
+        assert.strictEqual(hudCard.yield, 1);
+        assert.strictEqual(hudCard.sampling, 'bilinear');
+        assert.deepStrictEqual([hudCard.iw, hudCard.ih], [4, 2]);
+        assert.strictEqual(r.proxy.hasCard(), true);
+
+        const hudFrames = r.upMsgs.filter((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        const clusterFrames = r.upMsgs.filter((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2);
+        assert.strictEqual(hudFrames.length, 1);
+        assert.strictEqual(clusterFrames.length, 1);
+        /* cluster keeps original plate (16,20,28,224); HUD blackBg turns plate to (0,0,0,224) while keeping white bright */
+        const cpx = clusterFrames[0].body.slice(14);
+        const hpx = hudFrames[0].body.slice(14);
+        assert.deepStrictEqual([cpx[0], cpx[1], cpx[2], cpx[3]], [16, 20, 28, 224]);
+        assert.deepStrictEqual([hpx[0], hpx[1], hpx[2], hpx[3]], [0, 0, 0, 224]);
+        assert.deepStrictEqual([hpx[4], hpx[5], hpx[6], hpx[7]], [255, 255, 255, 255]);
+
+        /* dirty-rect update at (2, 1, 1, 1) with bright road pixel (200, 208, 220, 255) */
+        let n = r.upMsgs.length;
+        r.waze.write(imageFrameMsg(2, 2, [{ x: 2, y: 1, w: 1, h: 1 }], Buffer.from([200, 208, 220, 255])));
+        await r.waitUp(n + 2);
+        /* toggling HUD card off then on replays the full shadow buffer INCLUDING the dirty rect! */
+        n = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { on: false });
+        r.proxy.apply();
+        await r.waitUp(n + 1);
+        assert.ok(jsonOf(r.upMsgs, n).some((j) => j.op === 'drop' && j.ref === 2 + CARD_HUD));
+
+        n = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { on: true, placed: true, x: 100, y: 50, blackBg: false });
+        r.proxy.apply();
+        await r.waitUp(n + 2);
+        const reLayer = jsonOf(r.upMsgs, n).find((j) => j.op === 'layer' && j.ref === 2 + CARD_HUD);
+        assert.ok(reLayer);
+        assert.deepStrictEqual([reLayer.x, reLayer.y], [100, 50]);
+        const reFrame = r.upMsgs.slice(n).find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.ok(reFrame, 'full shadow buffer replayed');
+        assert.strictEqual(reFrame.body.readUInt16LE(12), 0, 'whole image replay');
+        const rePx = reFrame.body.slice(14);
+        /* pixel (2, 1) is index 6 -> byte 24..27; blackBg false preserves original plate & dirty pixel */
+        assert.deepStrictEqual([rePx[0], rePx[1], rePx[2], rePx[3]], [16, 20, 28, 224]);
+        assert.deepStrictEqual([rePx[24], rePx[25], rePx[26], rePx[27]], [200, 208, 220, 255]);
+
+        /* live move is a set, not a drop */
+        n = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { x: 140, y: 60, opacity: 0.6 });
+        r.proxy.apply();
+        await r.waitUp(n + 1);
+        const moved = jsonOf(r.upMsgs, n);
+        assert.strictEqual(moved.length, 1);
+        assert.strictEqual(moved[0].op, 'set');
+        assert.deepStrictEqual([moved[0].ref, moved[0].x, moved[0].y, moved[0].opacity], [2 + CARD_HUD, 140, 60, 0.6]);
+
+        /* drop ref 2 drops both cluster and HUD card */
+        n = r.upMsgs.length;
+        r.waze.write(jsonMsg({ op: 'drop', ref: 2 }));
+        await r.waitUp(n + 2);
+        const drops = jsonOf(r.upMsgs, n).filter((j) => j.op === 'drop').map((j) => j.ref).sort();
+        assert.deepStrictEqual(drops, [2, 2 + CARD_HUD].sort());
+        assert.strictEqual(r.proxy.hasCard(), false);
+    } finally {
+        r.close();
+    }
+});
+
+test('proxy 0.21: virtualMap parks cluster feed (no cluster video/card sent to cluster-render) while still mirroring turn card to HUD', async () => {
+    const { CARD_HUD } = require('../native/mgux-hud-ctl/renderproxy.js');
+    const layout = {
+        mode: 'hud', native: true, virtualMap: true, hide: null, hudShown: true,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0, placed: true },
+        map: null,
+        hudCard: { on: true, placed: true, x: 220, y: 100, scale: 1, opacity: 1, blackBg: true, alone: false }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'video', ref: 1, target: 'map', x: 0, y: 0, w: 1088, h: 480, visible: 1 }));
+        r.waze.write(frameMsg(1, 64, 7));
+        r.waze.write(jsonMsg({ op: 'repeat', ref: 1 }));
+        await r.waitDown(2);
+        const down = jsonOf(r.downMsgs, 0);
+        assert.ok(down.some((j) => j.ev === 'target' && j.target === 'map' && j.state === 'parked'), 'waze told map is parked (unseen)');
+        assert.ok(down.some((j) => j.ev === 'layer' && j.ref === 1 && j.state === 'waiting'), 'waze told layer is waiting (keeps card alive)');
+        assert.strictEqual(r.upMsgs.length, 0, 'nothing for cluster map reached cluster-render');
+
+        /* waze sends the turn card on the parked cluster connection: ONLY the HUD copy goes to cluster-render */
+        const px = Buffer.alloc(4 * 2 * 4, 255);
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', x: 364, y: 16, w: 4, h: 2, iw: 4, ih: 2 }));
+        r.waze.write(imageFrameMsg(2, 1, [], px));
+        await r.waitUp(2);
+        const layers = jsonOf(r.upMsgs, 0).filter((j) => j.op === 'layer');
+        assert.strictEqual(layers.length, 1);
+        assert.deepStrictEqual([layers[0].ref, layers[0].target], [2 + CARD_HUD, 'hud']);
+        assert.ok(r.upMsgs.filter((m) => m.type === 0x46).every((m) => m.body.readUInt32LE(0) === 2 + CARD_HUD));
+
+        /* switching virtualMap off restores cluster map + cluster card while keeping HUD card */
+        const n = r.upMsgs.length;
+        layout.virtualMap = false;
+        r.proxy.apply();
+        await r.waitUp(n + 4);
+        const after = jsonOf(r.upMsgs, n).filter((j) => j.op === 'layer');
+        assert.ok(after.some((j) => j.ref === 1 && j.target === 'map'), 'cluster video restored');
+        assert.ok(after.some((j) => j.ref === 2 && j.target === 'map'), 'cluster card restored');
+    } finally {
+        r.close();
+    }
+});
+
+test('proxy 0.21: HUD card alone claims HUD slot with contend 1; array hide hides HUD layers and keeps cluster card alive when hiding map', async () => {
+    const { CARD_HUD } = require('../native/mgux-hud-ctl/renderproxy.js');
+    const layout = {
+        mode: 'map', native: true, virtualMap: false, hide: null, hudShown: false,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0, fy: 0, fe: 0, placed: true },
+        map: null,
+        hudCard: { on: true, placed: true, x: 220, y: 100, scale: 1, opacity: 1, blackBg: true, alone: true, keepShown: true }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'video', ref: 1, target: 'map', visible: 1 }));
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', x: 364, y: 16, w: 4, h: 2, iw: 4, ih: 2 }));
+        r.waze.write(imageFrameMsg(2, 1, [], Buffer.alloc(32, 255)));
+        await r.waitUp(5);
+        const hc = jsonOf(r.upMsgs, 0).find((j) => j.op === 'layer' && j.ref === 2 + CARD_HUD);
+        assert.ok(hc);
+        assert.strictEqual(hc.contend, 1, 'card alone contends for HUD slot');
+        assert.strictEqual(hc.yield, 0, 'follows keepShown when alone');
+
+        /* EVA Sport hides ['hud']: HUD card hides */
+        let n = r.upMsgs.length;
+        layout.hide = ['hud'];
+        r.proxy.apply();
+        await r.waitUp(n + 1);
+        assert.ok(jsonOf(r.upMsgs, n).some((j) => j.op === 'set' && j.ref === 2 + CARD_HUD && j.visible === 0));
+
+        /* EVA Sport hides ['map']: cluster-render's hidden event for ref 1 is rewritten to waiting so waze keeps card alive */
+        layout.hide = ['map'];
+        r.proxy.apply();
+        await new Promise((res) => setTimeout(res, 50));
+        const dn = r.downMsgs.length;
+        r.upConn.write(jsonMsg({ ev: 'layer', ref: 1, state: 'hidden' }));
+        await r.waitDown(dn + 2);
+        const evs = jsonOf(r.downMsgs, dn);
+        assert.ok(evs.some((j) => j.ev === 'layer' && j.ref === 1 && j.state === 'waiting'), 'hidden rewritten to waiting while HUD card needs it');
+    } finally {
+        r.close();
+    }
+});

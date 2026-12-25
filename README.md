@@ -13,8 +13,9 @@ display. One helper and one app, independent of any fork:
 - `apps/mgux_hud_map` - an older page of buttons (source only, no longer in the catalog).
 - `ridetube/` - a copy of the RideTube source by JustAnotherPU (GPL-3.0-or-later), to read and change; see `ridetube/UPSTREAM.md`. It is not built here: the catalog points to the author's own release assets.
 
-With **waze-on-cluster 0.9.0** (source `robertnisipeanu/idrive-apps`, with cluster-render 0.4.0) the HUD map also has
-a black background, which a HUD shows as nothing (see below). The designer also needs the GPU renderer with touch
+With **waze-on-cluster 0.9.0 – 0.21.1** (source `robertnisipeanu/idrive-apps`, with cluster-render 0.4.0 – 0.11.0) the HUD map also has
+a black background, which a HUD shows as nothing (see below), and with **waze-on-cluster 0.15.0+** the CarPlay turn card
+(maneuver arrow, distance, street name and ETA) can also be projected onto the windshield HUD. The designer also needs the GPU renderer with touch
 (`idrive7-renderd`) and `mgu-inputgate`, which the idrive7-apps source installs.
 After installing, restart the head unit once so waze-on-cluster starts through the proxy.
 The map shows only while CarPlay is navigating (the phone draws nothing otherwise).
@@ -29,8 +30,8 @@ keeps every `requires` on a component of this repository at its current version.
 controller included (turn to move the red row, press to change a setting and turn to step it, press or push left
 to end) and the map's state from waze-on-cluster under the preview.
 
-- tag `mgux-hud-ctl@2.9.1`: `mgux-hud-ctl@2.9.1.tgz`
-- tag `hud_designer@1.6.1`: `hud_designer@1.6.1.tgz`
+- tag `mgux-hud-ctl@2.19.0`: `mgux-hud-ctl@2.19.0.tgz`
+- tag `hud_designer@1.7.0`: `hud_designer@1.7.0.tgz`
 - tag `catalog`: `catalog.json`
 
 Add the source in the Store: Settings -> Add source -> `Izionloz/app` (Releases).
@@ -58,33 +59,64 @@ until a setting was touched), so the proxy sends the whole layout again as a `se
 
 ### Designer
 Laid out like the car's own Head-Up Display settings, in Vietnamese: a list with − ▬▬ + bars and the row in use lit red:
-Hiện bản đồ trên (Đồng hồ, HUD, Cả hai, and with waze-on-cluster 0.9.0 "Theo app waze-on-cluster", the default, which
-leaves the choice to its own app), Đang chỉnh (the HUD map or the cluster map), Chiều rộng, Chiều cao, Độ sáng, Làm
-mờ viền (HUD), Độ cao, Vị trí ngang, Thu phóng, Xoay, Tâm thu phóng (ngang, dọc), Căn giữa and Đặt lại. On the preview,
-drag the map to move it and the orange + (the zoom focus) onto the car. The preview draws the map as the display does:
+Hiện bản đồ trên (Đồng hồ, HUD, Cả hai, and with waze-on-cluster 0.9.0+ "Theo app waze-on-cluster", the default, which
+leaves the choice to its own app), Đang chỉnh (Bản đồ HUD, Bản đồ đồng hồ, or Thẻ rẽ HUD), Thẻ rẽ trên HUD, Chiều rộng,
+Chiều cao, Độ sáng, Làm mờ viền (HUD), Độ cao, Vị trí ngang, Thu phóng, Xoay, Tâm thu phóng (ngang, dọc), Căn giữa and
+Đặt lại. On the preview, drag the map to move it and the orange + (the zoom focus) onto the car — or switch to **Thẻ rẽ
+HUD** to drag the turn card directly on the HUD canvas, scale/dim it, toggle transparent black background, or trigger a
+10-second preview card. The preview draws the map as the display does (including F-series 480×240 HUDs):
 its rectangle zoomed and turned about the pivot, reaching past the rectangle (a thin outline), with the soft edges along
-its own sides. The iDrive controller works the list. The
+its own sides and the turn card overlay. The iDrive controller works the list. The
 kit's fonts have no Vietnamese letters, so `designer/app/viet.js` draws each from its base letter and stroked marks.
 
-### With waze-on-cluster 0.9.0 and its own app
-waze-on-cluster 0.9.0 draws the cluster's map and the HUD's each as a feed of its own connection and layer, the HUD's
+### With waze-on-cluster 0.9.0 – 0.21.1 and its own app
+waze-on-cluster 0.9.0+ draws the cluster's map and the HUD's each as a feed of its own connection and layer, the HUD's
 scaled to the size it is shown at with a **black background** (a night map's field fades to black, so the HUD shows the
 roads, route and labels), rounded corners and optional feathered edges (`hud_black_background`, `hud_round_corners`,
 `hud_edge_fade_pct`; `hud_fps` is the HUD's frame rate, 10 by default). It starts with the HUD **off** (`hud = 0`).
-mgux-hud-ctl works with it and with its app (`robertn_waze_cluster`):
+mgux-hud-ctl works with it and with its app (`robertn_waze_cluster`), including **waze-on-cluster 0.21.1** and
+**cluster-render 0.11.0**:
+- **Protocol compatibility (0.14.11 – 0.21.1).** `renderproxy.js` strips `shm_frames` / `bin_slot` from `cluster-render`'s
+  `hello` so `waze-on-cluster` uses inline frames (avoiding dropped `SCM_RIGHTS` file descriptors through the Node proxy),
+  handles `op: "repeat"` heartbeats, reads dynamic HUD dimensions from `hello.targets` (supporting both 800×480 and
+  F-series 480×240 HUDs), and treats an unchanged `status.json` as live while `waze-on-cluster` stays connected or
+  running (0.21+ only rewrites `status.json` when its text changes). When BMW's own route guidance is active
+  (`bmw_route: 1`), `mgux-hud-ctl` yields without fighting `waze-on-cluster`.
 - **Where the map shows.** With "Hiện bản đồ trên" on Đồng hồ, HUD or Cả hai, the helper asks waze-on-cluster for those
   feeds (`{"cmd":"cluster"|"hud","on":...}`) and asks again when it finds them otherwise (after a restart, or if its
   app changed them). It does so in a short visit to the control socket (connect, send, close): the socket has one
   owner at a time, which is its own app, and waze-on-cluster does nothing when an owner goes, so the app is free
-  whenever it is opened. On "Theo app waze-on-cluster" nothing is asked. The helper otherwise only reads the status
-  file waze-on-cluster writes every second (`/run/waze-on-cluster/status.json`).
+  whenever it is opened. On "Theo app waze-on-cluster" nothing is asked.
 - **Place and size of the HUD map.** They are waze-on-cluster's own (its app's size and move buttons) until a place or
   size is changed here (width, height, place, drag, Centre); from then on they are ours, and the frame waze-on-cluster
   scales is sized to match (`hud_width_pct`). "Đặt lại bản đồ này" gives them back. The preview says "(theo waze)"
   while they are its.
+- **Extra 0.21.1 controls in HUD map:** "Giữ HUD khi có thông báo" (`hud_keep_shown`), "Kiểu thẻ rẽ (waze)" (`turn_card`),
+  and "Ẩn hộp rẽ BMW" (`hide_bmw_guidance`) are forwarded to `waze-on-cluster`'s control socket.
 - **Soft edges** here are a layer over the HUD map (below), on top of whatever `hud_edge_fade_pct` does.
 Without 0.9.0 (its status has no `hud_state`), the proxy copies the cluster's frames to the HUD as before: the HUD then
 shows Waze's own background, and HUD map says so under the preview.
+
+### Turn card on the windshield HUD (waze-on-cluster 0.15.0+)
+`waze-on-cluster` draws the CarPlay turn card (next maneuver arrow, distance, road name and ETA) as an RGBA8 `image`
+layer on the cluster map connection only. `mgux-hud-ctl` (`renderproxy.js`) intercepts that image layer and mirrors it
+onto `target: "hud"` (`z: 5`, above the HUD map and soft-edge overlay), with:
+- **HUD-only mode (`Hiện bản đồ trên: HUD`) supported without cluttering the cluster.** When the cluster map is off and
+  HUD turn card is enabled, `mgux-hud-ctl` keeps `waze-on-cluster`'s cluster feed enabled internally while reporting
+  `target: "map"` as `parked` (`layer` `waiting`) to `waze-on-cluster` without creating any cluster map layer — so zero
+  cluster map video frames are encoded or drawn, yet `waze-on-cluster` still generates and updates the turn card for the HUD.
+- **Transparent black plate on HUD glass.** By default ("Nền đen trong suốt HUD" on), the proxy replaces the dark slate
+  card plate `(16, 20, 28)` with pure black `(0, 0, 0)` (preserving alpha and all bright arrow/text pixels), so the glass
+  stays clear and only the arrow, distance and street name glow on the windshield.
+- **Three display modes ("Thẻ rẽ trên HUD"):**
+  - *Cùng bản đồ HUD* (default): shows the turn card on the HUD whenever the HUD map is active (and follows the HUD map's
+    top/bottom edge automatically until moved).
+  - *Luôn hiện*: shows the turn card on the HUD even when the HUD map is off (sets `contend: 1` when alone on the HUD so
+    it claims the HUD guidance slot).
+  - *Tắt*: disables HUD turn card mirroring (cluster turn card stays unchanged).
+- **Independent tuning in "Đang chỉnh -> Thẻ rẽ HUD":** scale (`50 % – 180 %`), brightness (`10 % – 100 %`), position
+  (sliders or touch-drag on the HUD preview), transparent black plate toggle, 10-second live preview ("Thử thẻ rẽ (10 giây)"),
+  and "Theo vị trí bản đồ HUD" / "Đặt lại thẻ rẽ". All settings persist in `/var/opt/mgux-hud/state.json`.
 
 ### If the HUD shows nothing
 The line under HUD map's preview names both feeds:
@@ -94,6 +126,8 @@ The line under HUD map's preview names both feeds:
   restarts of the cluster renderer in 10 s, which several updates in a row can cause. As root: `cluster-render
   guard-reset` (choosing the HUD again does not undo it).
 - **"HUD chờ CarPlay dẫn đường"**: nothing is wrong, the HUD shows the map while CarPlay navigates.
+- **"bật Kiểu thẻ rẽ (waze) để hiện thẻ rẽ HUD"**: `waze-on-cluster` has `turn_card` set to `off` (or `carplay_card` on);
+  set "Kiểu thẻ rẽ (waze)" to *Phía trên* or *Phía dưới* in HUD map (or in the Maps on cluster app).
 - **"chưa thấy waze-on-cluster"** or **"cũ"**: it is not running, not 0.9.0, or the head unit was not restarted.
 
 ### Soft edges (HUD)

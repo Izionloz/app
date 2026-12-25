@@ -260,3 +260,182 @@ test('designer preview: the map is its rectangle zoomed and turned about the sam
     q = D.layerQuad(p, { zoom: 1, rot: 90, fx: 0.5, fy: 0.5 });
     assert.deepStrictEqual(q.corners.map((c) => c.map((v) => Math.round(v) + 0)), [[250, 0], [250, 200], [150, 200], [150, 0]]);
 });
+
+test('hudclient: card() updates locally, does not queue in demo, debounces cmd:card when connected, and wazeCmd() sends cmd:waze', async () => {
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    assert.strictEqual(c.state().hudCard.mode, 'with_map');
+    assert.strictEqual(c.state().hudCard.blackBg, true);
+    /* demo mode: updates local state without queueing */
+    c.card({ mode: 'always', scale: 1.2, opacity: 0.8 });
+    assert.strictEqual(c.state().hudCard.mode, 'always');
+    assert.strictEqual(c.state().hudCard.scale, 1.2);
+    assert.strictEqual(c.state().hudCard.opacity, 0.8);
+    assert.deepStrictEqual(c.pend, { hud: null, map: null });
+    assert.strictEqual(c.sendTimer, null);
+
+    /* connected mode: bursts merge into one cmd:card send, wazeCmd sends immediately */
+    const sent = [];
+    c.ready = true;
+    c.hs = {
+        mode: 'hud',
+        hud: { x: 172, y: 140, w: 456, h: 202, canvasW: 800, canvasH: 480, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 },
+        map: { x: 0, y: 0, w: 1088, h: 480, canvasW: 1088, canvasH: 480, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 },
+        hudCard: { mode: 'with_map', placed: false, x: 238, y: 148, w: 324, h: 50, canvasW: 800, canvasH: 480, scale: 0.9, opacity: 1, blackBg: true, active: true },
+        virtualMap: true,
+        waze: { connected: true, native: true, hasTurnCard: true, turnCard: 'top' }
+    };
+    c.sock = { write(line) { sent.push(JSON.parse(line)); } };
+    assert.strictEqual(c.info().virtualMap, true);
+    c.card({ x: 100 });
+    c.card({ y: 40, blackBg: false });
+    assert.strictEqual(c.state().hudCard.x, 100);
+    assert.strictEqual(c.state().hudCard.y, 40);
+    assert.strictEqual(c.state().hudCard.placed, true);
+    assert.strictEqual(c.state().hudCard.blackBg, false);
+    c.wazeCmd({ turn_card: 'bottom', example: true });
+    assert.deepStrictEqual(sent[0], { cmd: 'waze', turn_card: 'bottom', example: true });
+    await new Promise((r) => setTimeout(r, 90));
+    assert.deepStrictEqual(sent[1], { cmd: 'card', x: 100, y: 40, blackBg: false });
+    c.centre('card');
+    c.reset('card');
+    assert.deepStrictEqual(sent[2], { cmd: 'centre', which: 'card' });
+    assert.deepStrictEqual(sent[3], { cmd: 'reset', which: 'card' });
+});
+
+test('designer: Đang chỉnh cycles hud -> map -> card -> hud, with HUD turn card and waze 0.21 rows', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const wazeSent = [];
+    const cardSent = [];
+    c.connected = () => true;
+    c.hs = {
+        mode: 'hud',
+        hud: { x: 172, y: 140, w: 456, h: 202, canvasW: 800, canvasH: 480, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 },
+        map: { x: 0, y: 0, w: 1088, h: 480, canvasW: 1088, canvasH: 480, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 },
+        hudCard: { mode: 'with_map', placed: false, x: 238, y: 148, w: 324, h: 50, canvasW: 800, canvasH: 480, scale: 0.9, opacity: 1, blackBg: true, active: false },
+        virtualMap: true,
+        waze: { connected: true, native: true, hasTurnCard: true, turnCard: 'top', hudKeepShown: 0, hideBmwGuidance: 0, cluster: 1, hud: 1, state: 'waiting', hudState: 'showing' }
+    };
+    c.wazeCmd = (p) => wazeSent.push(p);
+    const origCard = c.card.bind(c);
+    c.card = (p) => { cardSent.push(p); origCard(p); };
+    c.sock = { write() {} };
+
+    const d = new D.Designer(c);
+    const tapRow = (id) => {
+        const r = d.rows().find((x) => x.id === id);
+        assert.ok(r, `row ${id} should exist in mode ${d.which}`);
+        d.scroll = Math.max(0, Math.min(d.maxScroll(), r.top - 40));
+        const y = d.rowY(r) + 30;
+        d.touch(1, 300, y);
+        d.touch(3, 300, y);
+    };
+
+    /* HUD view has cardMode and hudKeepShown choices */
+    assert.ok(d.rows().some((r) => r.id === 'cardMode'));
+    assert.ok(d.rows().some((r) => r.id === 'hudKeepShown'));
+    tapRow('hudKeepShown');
+    assert.deepStrictEqual(wazeSent[0], { hud_keep_shown: true });
+
+    /* cycle which: hud -> map -> card -> hud */
+    tapRow('which');
+    assert.strictEqual(d.which, 'map');
+    assert.ok(d.rows().some((r) => r.id === 'wazeCard'));
+    assert.ok(d.rows().some((r) => r.id === 'hideBmwGuidance'));
+    tapRow('hideBmwGuidance');
+    assert.deepStrictEqual(wazeSent[1], { hide_bmw_guidance: true });
+
+    tapRow('which');
+    assert.strictEqual(d.which, 'card');
+    assert.ok(d.rows().some((r) => r.id === 'cardMode'));
+    assert.ok(d.rows().some((r) => r.id === 'wazeCard'));
+    assert.ok(d.rows().some((r) => r.id === 'cardBlackBg'));
+    assert.ok(d.rows().some((r) => r.id === 'cardScale'));
+    assert.ok(d.rows().some((r) => r.id === 'cardExample'));
+
+    tapRow('cardMode');
+    assert.deepStrictEqual(cardSent[0], { mode: 'always' });
+    tapRow('cardBlackBg');
+    assert.deepStrictEqual(cardSent[1], { blackBg: false });
+    tapRow('wazeCard');
+    assert.deepStrictEqual(wazeSent[2], { turn_card: 'bottom' });
+    tapRow('cardExample');
+    assert.deepStrictEqual(wazeSent[3], { example: true });
+
+    tapRow('which');
+    assert.strictEqual(d.which, 'hud');
+});
+
+test('designer card: sliders, preview drag, and F-series 480x240 HUD canvas work cleanly', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    d.which = 'card';
+
+    /* + on cardScale and cardHeight updates hudCard */
+    const at = (id) => {
+        const r = d.rows().find((x) => x.id === id);
+        d.scroll = Math.max(0, Math.min(d.maxScroll(), r.top - 40));
+        return { r, b: D.bar(D.LIST.x, d.rowY(r), D.LIST.w) };
+    };
+    const tap = (x, y) => { d.touch(1, x, y); d.touch(3, x, y); };
+
+    const s0 = c.state().hudCard.scale;
+    const sc = at('cardScale');
+    tap(sc.b.plus.x + 20, sc.b.cy);
+    assert.strictEqual(c.state().hudCard.scale, Math.round((s0 + 0.05) * 100) / 100);
+    assert.strictEqual(c.state().hudCard.placed, false, 'scaling an auto-placed card keeps it auto-placed');
+
+    const y0 = c.state().hudCard.y;
+    const ht = at('cardHeight');
+    tap(ht.b.plus.x + 20, ht.b.cy);
+    assert.strictEqual(c.state().hudCard.y, y0 - 4);
+    assert.strictEqual(c.state().hudCard.placed, true, 'moving the card pins its place');
+
+    /* dragging the turn card pill on preview moves hudCard */
+    const hc0 = Object.assign({}, c.state().hudCard);
+    const b = D.previewBox('hud');
+    const cp = D.rectOnPage('hud', hc0);
+    const gx = cp.x + cp.w / 2, gy = cp.y + cp.h / 2;
+    d.touch(1, gx, gy);
+    assert.strictEqual(d.drag.hit.type, 'card');
+    d.touch(2, gx + 20 * b.s, gy + 10 * b.s);
+    d.touch(3, gx + 20 * b.s, gy + 10 * b.s);
+    assert.strictEqual(c.state().hudCard.x, hc0.x + 20);
+    assert.strictEqual(c.state().hudCard.y, hc0.y + 10);
+
+    /* F-series 480x240 HUD renders with dynamic dimensions and draws without error */
+    c.connected = () => true;
+    c.hs = {
+        mode: 'hud',
+        hud: { x: 84, y: 60, w: 312, h: 120, canvasW: 480, canvasH: 240, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5 },
+        map: c.demo.map,
+        hudCard: { mode: 'with_map', placed: false, x: 105, y: 68, w: 270, h: 42, canvasW: 480, canvasH: 240, scale: 0.75, opacity: 1, blackBg: true, active: true },
+        waze: { connected: true, native: true, hasTurnCard: true, turnCard: 'top', cluster: 1, hud: 1, state: 'waiting', hudState: 'showing' }
+    };
+    const texts = [];
+    const cv = {
+        fillRect() {}, clip() {}, noclip() {}, roundRect() {}, strokeRoundRect() {}, line() {}, polyline() {}, quad() {}, circle() {},
+        text(t) { texts.push(t); return 10; }, textWidth() { return 10; }
+    };
+    d.draw(cv);
+    assert.ok(texts.join(' ').includes('480 x 240'), 'F-series HUD dimensions shown in preview header');
+});
+
+test('designer statusLine: reports BMW route override, virtualMap, and turn card hints', () => {
+    const { statusLine } = require('../designer/app/designer.js');
+    const w = (o) => Object.assign({ connected: true, native: true, hasTurnCard: true, turnCard: 'top', state: 'waiting', hudState: 'showing', cluster: 1, hud: 1 }, o);
+    assert.strictEqual(statusLine({ live: true, connections: 1, waze: w({ bmwRoute: true }) }).text,
+        'Bản đồ: tạm ẩn khi dẫn đường BMW đang chạy');
+    assert.strictEqual(statusLine({ live: true, connections: 1, waze: w({ bmwRoute: true }) }).warn, false);
+    const vm = statusLine({ live: true, connections: 2, virtualMap: true, waze: w() });
+    assert.ok(vm.text.includes('đồng hồ tắt'), `virtualMap reports cluster off: ${vm.text}`);
+    assert.ok(vm.text.includes('HUD đang hiện'), `virtualMap reports HUD showing: ${vm.text}`);
+    assert.strictEqual(vm.warn, false);
+    const adv = statusLine({ live: true, connections: 2, waze: w({ turnCardBlocked: 'assisted_driving_view' }) });
+    assert.ok(adv.text.includes('Assisted Driving'));
+    const offHint = statusLine({ live: true, connections: 2, hudCardMode: 'with_map', waze: w({ turnCard: 'off' }) });
+    assert.strictEqual(offHint.warn, true);
+    assert.ok(offHint.text.includes('thẻ rẽ'));
+});
+

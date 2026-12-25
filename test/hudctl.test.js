@@ -142,6 +142,42 @@ test('waze: the status file tells a 0.9.0 (hud_state) from an older one and from
     fs.unlinkSync(STATUS);
 });
 
+test('waze 0.21: status.json unchanged past 15 s stays connected while isAlive() is true, and exposes 0.21.1 fields', () => {
+    const { WazeStatus } = require('../native/mgux-hud-ctl/wazestatus.js');
+    let alive = true;
+    const w = new WazeStatus({ file: STATUS, isAlive: () => alive });
+    writeStatus({
+        state: 'showing', cluster: 1, hud: 1, hud_state: 'showing',
+        hud_width_pct: 60, hud_max_pct: 85, hud_standard_pct: 57,
+        hud_x: 10, hud_y: -20, hud_keep_shown: 1, hide_bmw_guidance: 1,
+        turn_card: 'top', turn_card_size_pct: 115, carplay_card: 0,
+        turn_card_blocked: 'off', bmw_route: 1, hosted: 1
+    });
+    const old = new Date(Date.now() - 120000);
+    fs.utimesSync(STATUS, old, old);
+    w.poll();
+    const s = w.summary();
+    assert.strictEqual(s.connected, true, 'unchanged status.json stays connected while waze-on-cluster is alive');
+    assert.strictEqual(s.native, true);
+    assert.strictEqual(s.hasTurnCard, true);
+    assert.strictEqual(s.turnCard, 'top');
+    assert.strictEqual(s.turnCardSizePct, 115);
+    assert.strictEqual(s.carplayCard, 0);
+    assert.strictEqual(s.turnCardBlocked, 'off');
+    assert.strictEqual(s.hudKeepShown, 1);
+    assert.strictEqual(s.hideBmwGuidance, 1);
+    assert.strictEqual(s.hudMaxPct, 85);
+    assert.strictEqual(s.hudStandardPct, 57);
+    assert.strictEqual(s.hudX, 10);
+    assert.strictEqual(s.hudY, -20);
+    assert.strictEqual(s.bmwRoute, true);
+    assert.strictEqual(s.hosted, true);
+    alive = false;
+    w.poll();
+    assert.strictEqual(w.summary().connected, false, 'stale file disconnects once waze-on-cluster is gone');
+    fs.unlinkSync(STATUS);
+});
+
 test('waze: with a 0.9.0 the HUD rect is waze-on-cluster\'s own place until a place is set here', () => {
     const d = new ctl.Daemon();
     d.waze.status = { ev: 'status', hud_state: 'showing', hud: 1, cluster: 0 };
@@ -406,4 +442,99 @@ test('designer: dragging the orange focus + of an EVA map window at a zoom of 10
     h = d.layout().hud;
     assert.deepStrictEqual([h.fx, h.zoom], [0.2, 2], 'above 100 % the zoom is left alone');
     clearTimeout(d.evaT);
+});
+
+test('hudCard: defaults, cmd card adjustments, centre, reset, and persistence across restarts', () => {
+    const d = new ctl.Daemon();
+    d.proxy.update = () => {};
+    assert.strictEqual(d.state.hudCard.mode, 'with_map');
+    assert.strictEqual(d.state.hudCard.placed, false);
+    assert.strictEqual(d.state.hudCard.blackBg, true);
+    assert.strictEqual(d.state.hudCard.opacity, 1);
+
+    d.handle({ cmd: 'card', mode: 'always', x: 120, y: 80, scale: 1.25, opacity: 0.8, blackBg: false });
+    assert.deepStrictEqual(
+        [d.state.hudCard.mode, d.state.hudCard.placed, d.state.hudCard.x, d.state.hudCard.y, d.state.hudCard.scale, d.state.hudCard.opacity, d.state.hudCard.blackBg],
+        ['always', true, 120, 80, 1.25, 0.8, false]
+    );
+    const l = d.layout();
+    assert.strictEqual(l.hudCard.on, true);
+    assert.strictEqual(l.hudCard.alone, true);
+    assert.strictEqual(l.hudCard.blackBg, false);
+    assert.strictEqual(l.hudCard.scale, 1.25);
+
+    d.save();
+    const reloaded = ctl.loadState();
+    assert.strictEqual(reloaded.state.hudCard.mode, 'always');
+    assert.strictEqual(reloaded.state.hudCard.x, 120);
+    assert.strictEqual(reloaded.state.hudCard.blackBg, false);
+
+    /* centre hands position back to auto-following HUD map while keeping mode/scale/opacity/blackBg */
+    d.handle({ cmd: 'centre', which: 'card' });
+    assert.strictEqual(d.state.hudCard.placed, false);
+    assert.strictEqual(d.state.hudCard.mode, 'always');
+    assert.strictEqual(d.state.hudCard.scale, 1.25);
+
+    /* reset restores defaults */
+    d.handle({ cmd: 'reset', which: 'card' });
+    assert.strictEqual(d.state.hudCard.mode, 'with_map');
+    assert.strictEqual(d.state.hudCard.blackBg, true);
+    assert.strictEqual(d.state.hudCard.placed, false);
+});
+
+test('waze 0.21: mode hud with HUD turn card on keeps cluster=1 virtually parked in waze-on-cluster; turning card off reverts to cluster=0', async () => {
+    const net = require('net');
+    const sock = path.join(dir, 'waze21.sock');
+    const got = [];
+    const srv = net.createServer((c) => {
+        c.setEncoding('utf8');
+        c.write('{"ev":"status","state":"showing","cluster":1,"hud":0,"hud_state":"off","turn_card":"top"}\n');
+        c.on('data', (chunk) => chunk.split('\n').filter(Boolean).forEach((l) => got.push(JSON.parse(l))));
+        c.on('error', () => {});
+    });
+    await new Promise((res) => srv.listen(sock, res));
+    const d = new ctl.Daemon();
+    d.proxy.update = () => {};
+    d.saveSoon = () => {};
+    d.control.path = sock;
+    d.waze.status = { ev: 'status', state: 'showing', cluster: 0, hud: 1, hud_state: 'showing', turn_card: 'top', turn_card_size_pct: 100 };
+    try {
+        d.handle({ cmd: 'set', mode: 'hud' });
+        await wait(500);
+        assert.strictEqual(d.layout().virtualMap, true, 'cluster feed is virtually parked to feed turn card to HUD');
+        assert.strictEqual(d.view().virtualMap, true);
+        assert.deepStrictEqual(got, [{ cmd: 'cluster', on: '1' }], 'asks waze for cluster=1 so it renders turn card');
+
+        /* turning HUD card off stops virtualMap and asks cluster=0 */
+        got.length = 0;
+        d.visited = 0;
+        d.waze.status = Object.assign({}, d.waze.status, { cluster: 1 });
+        d.handle({ cmd: 'card', mode: 'off' });
+        await wait(500);
+        assert.strictEqual(d.layout().virtualMap, false);
+        assert.deepStrictEqual(got, [{ cmd: 'cluster', on: '0' }]);
+
+        /* waze-on-cluster 0.21.1 commands forwarded via cmd: waze */
+        got.length = 0;
+        d.handle({ cmd: 'waze', hud_keep_shown: 1, hide_bmw_guidance: 0, turn_card: 'bottom', turn_card_size: 120, example: true });
+        await wait(500);
+        assert.deepStrictEqual(got, [
+            { cmd: 'hud', hud_keep_shown: '1' },
+            { cmd: 'guide', hide: 0 },
+            { cmd: 'turn_card', mode: 'bottom' },
+            { cmd: 'turn_card_size', pct: 120 },
+            { cmd: 'maneuver', kind: 'left', distance: '200 m', road: 'Le Loi', if_idle: 1 }
+        ]);
+    } finally {
+        srv.close();
+    }
+});
+
+test('hudctl: dynamic HUD target size (F-series 480x240) updates canvas dimensions in view()', () => {
+    const d = new ctl.Daemon();
+    d.proxy.hudSize = { w: 480, h: 240 };
+    const v = d.view();
+    assert.deepStrictEqual([v.hud.canvasW, v.hud.canvasH], [480, 240]);
+    assert.deepStrictEqual([v.hudCard.canvasW, v.hudCard.canvasH], [480, 240]);
+    assert.ok(v.hudCard.w <= 480 && v.hudCard.h <= 240);
 });
