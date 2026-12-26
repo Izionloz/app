@@ -1,7 +1,7 @@
 {
   "id": "mgux-hud-ctl",
   "kind": "tool",
-  "version": "2.19.0",
+  "version": "2.20.0",
   "title": "HUD map settings",
   "description": "Puts the CarPlay map and turn card on the cluster, the HUD or both and keeps their size, place, brightness, soft edges, zoom and rotation, between waze-on-cluster (up to 0.21.1) and cluster-render; works beside waze-on-cluster's own app; the HUD map app talks to it",
   "files": [

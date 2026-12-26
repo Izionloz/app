@@ -605,8 +605,8 @@ class Link {
             : (L.mode === HUD || L.mode === 'both' || (this.proxy && this.proxy.hasHudVideo()));
         const cw = this.fullW(HUD), ch = this.fullH(HUD);
         const scale = typeof hc.scale === 'number' ? hc.scale : (cw < 600 ? 0.75 : 0.9);
-        const w = Math.max(1, Math.min(cw, Math.round(this.cardW * scale)));
-        const h = Math.max(1, Math.min(ch, Math.round(this.cardH * scale)));
+        const w = Math.max(1, Math.min(cw, Math.round(typeof hc.w === 'number' && hc.w > 0 ? hc.w : this.cardW * scale)));
+        const h = Math.max(1, Math.min(ch, Math.round(typeof hc.h === 'number' && hc.h > 0 ? hc.h : this.cardH * scale)));
         let x, y;
         if (hc.placed) {
             x = Math.max(0, Math.min(cw - w, Math.round(typeof hc.x === 'number' ? hc.x : 0)));

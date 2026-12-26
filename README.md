@@ -30,8 +30,8 @@ keeps every `requires` on a component of this repository at its current version.
 controller included (turn to move the red row, press to change a setting and turn to step it, press or push left
 to end) and the map's state from waze-on-cluster under the preview.
 
-- tag `mgux-hud-ctl@2.19.0`: `mgux-hud-ctl@2.19.0.tgz`
-- tag `hud_designer@1.7.1`: `hud_designer@1.7.1.tgz`
+- tag `mgux-hud-ctl@2.20.0`: `mgux-hud-ctl@2.20.0.tgz`
+- tag `hud_designer@1.8.0`: `hud_designer@1.8.0.tgz`
 - tag `catalog`: `catalog.json`
 
 Add the source in the Store: Settings -> Add source -> `Izionloz/app` (Releases).
@@ -58,13 +58,15 @@ until a setting was touched), so the proxy sends the whole layout again as a `se
 5 s after making a layer, whenever the renderer says the layer changed state, and after each of waze's own `set`s.
 
 ### Designer
-Laid out like the car's own Head-Up Display settings, in Vietnamese: a list with − ▬▬ + bars and the row in use lit red:
+Laid out like the car's own Head-Up Display settings, in Vietnamese, with three dedicated top-level header tabs
+(**HUD map**, **Cluster**, **Turn card**): a list with − ▬▬ + bars and the row in use lit red:
 Hiện bản đồ trên (Đồng hồ, HUD, Cả hai, and with waze-on-cluster 0.9.0+ "Theo app waze-on-cluster", the default, which
 leaves the choice to its own app), Đang chỉnh (Bản đồ HUD, Bản đồ đồng hồ, or Thẻ rẽ HUD), Thẻ rẽ trên HUD, Chiều rộng,
 Chiều cao, Độ sáng, Làm mờ viền (HUD), Độ cao, Vị trí ngang, Thu phóng, Xoay, Tâm thu phóng (ngang, dọc), Căn giữa and
 Đặt lại. On the preview, drag the map to move it, drag the turn card directly on the HUD canvas to place it independently,
-and drag the orange + (the zoom focus) onto the car — or switch to **Thẻ rẽ HUD** to scale/dim the turn card, toggle
-transparent black background, or trigger a 10-second preview card. The preview draws the map as the display does (including F-series 480×240 HUDs):
+and drag the orange + (the zoom focus) onto the car — or switch to the **Turn card** tab to resize width/height directly
+(sliders or dragging the bottom-right corner handle), scale proportionally, dim, toggle transparent black background, or
+trigger a 10-second preview card. The preview draws the map as the display does (including F-series 480×240 HUDs):
 its rectangle zoomed and turned about the pivot, reaching past the rectangle (a thin outline), with the soft edges along
 its own sides and the turn card overlay. The iDrive controller works the list. The
 kit's fonts have no Vietnamese letters, so `designer/app/viet.js` draws each from its base letter and stroked marks.
@@ -114,9 +116,11 @@ onto `target: "hud"` (`z: 5`, above the HUD map and soft-edge overlay), with:
   - *Luôn hiện*: shows the turn card on the HUD even when the HUD map is off (sets `contend: 1` when alone on the HUD so
     it claims the HUD guidance slot).
   - *Tắt*: disables HUD turn card mirroring (cluster turn card stays unchanged).
-- **Independent tuning in "Đang chỉnh -> Thẻ rẽ HUD":** scale (`50 % – 180 %`), brightness (`10 % – 100 %`), position
-  (sliders or touch-drag on the HUD preview), transparent black plate toggle, 10-second live preview ("Thử thẻ rẽ (10 giây)"),
-  and "Theo vị trí bản đồ HUD" / "Đặt lại thẻ rẽ". All settings persist in `/var/opt/mgux-hud/state.json`.
+- **Dedicated "Turn card" tab:** independent width (`40 px` – full HUD width) and height (`16 px` – full HUD height)
+  sliders plus bottom-right touch corner resize handle, proportional scale (`50 % – 180 %`), brightness (`10 % – 100 %`),
+  position (sliders or touch-drag on either **HUD map** or **Turn card** preview), transparent black plate toggle,
+  10-second live preview ("Thử thẻ rẽ (10 giây)"), and "Theo vị trí bản đồ HUD" / "Đặt lại thẻ rẽ". All settings persist
+  in `/var/opt/mgux-hud/state.json`.
 
 ### If the HUD shows nothing
 The line under HUD map's preview names both feeds:

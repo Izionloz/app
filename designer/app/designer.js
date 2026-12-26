@@ -35,6 +35,7 @@ const MODES = [['map', 'Đồng hồ'], ['hud', 'HUD'], ['both', 'Cả hai']];
 const MODES_NATIVE = [['follow', 'Theo app waze-on-cluster']].concat(MODES);
 const modesFor = (native) => (native ? MODES_NATIVE : MODES);
 const WHICH = [['hud', 'Bản đồ HUD'], ['map', 'Bản đồ đồng hồ'], ['card', 'Thẻ rẽ HUD']];
+const TABS = ['HUD map', 'Cluster', 'Turn card'];
 const CARD_MODES = [['with_map', 'Cùng bản đồ HUD'], ['always', 'Luôn hiện'], ['off', 'Tắt']];
 const WAZE_CARD_MODES = [['top', 'Phía trên'], ['bottom', 'Phía dưới'], ['phone', 'Trên điện thoại'], ['off', 'Tắt']];
 
@@ -57,20 +58,32 @@ function sliders(which, canvas) {
     const c = canvasOf(which, canvas);
     if (which === 'card') {
         const defScale = c.w <= 500 ? 0.75 : 0.9;
+        const defW = Math.round(360 * defScale), defH = Math.round(56 * defScale);
         return [
-            { key: 'cardScale', label: 'Cỡ thẻ rẽ HUD', lim: () => [0.5, 1.8], def: defScale, step: 0.05, show: pct,
+            { key: 'cardScale', label: 'Tỉ lệ thẻ rẽ', lim: () => [0.5, 1.8], def: defScale, step: 0.05, show: pct,
                 get: (r) => r.scale,
                 put: (v, r) => {
                     const scale = round2(v);
                     if (!r.placed) {
                         return { scale };
                     }
-                    const iw = Math.round((r.w || 324) / (r.scale || defScale));
-                    const ih = Math.round((r.h || 50) / (r.scale || defScale));
+                    const iw = r.iw || 360, ih = r.ih || 56;
                     const nw = clamp(Math.round(iw * scale), 40, c.w);
                     const nh = clamp(Math.round(ih * scale), 16, c.h);
                     return { scale, x: Math.round(clamp(r.x + (r.w - nw) / 2, 0, c.w - nw)),
                         y: Math.round(clamp(r.y + (r.h - nh) / 2, 0, c.h - nh)) };
+                } },
+            { key: 'cardWidth', label: 'Chiều rộng thẻ rẽ', lim: () => [40, c.w], def: defW, step: 4,
+                show: (v) => `${Math.round(v)} px`, get: (r) => r.w,
+                put: (v, r) => {
+                    const w = Math.round(v);
+                    return r.placed ? { w, x: Math.round(clamp(r.x + (r.w - w) / 2, 0, c.w - w)) } : { w };
+                } },
+            { key: 'cardTall', label: 'Chiều cao thẻ rẽ', lim: () => [16, c.h], def: defH, step: 4,
+                show: (v) => `${Math.round(v)} px`, get: (r) => r.h,
+                put: (v, r) => {
+                    const h = Math.round(v);
+                    return r.placed ? { h, y: Math.round(clamp(r.y + (r.h - h) / 2, 0, c.h - h)) } : { h };
                 } },
             { key: 'cardBright', label: 'Độ sáng thẻ rẽ', lim: () => [0.1, 1], def: 1, step: 0.05, show: pct,
                 get: (r) => r.opacity, put: (v) => ({ opacity: round2(v) }) },
@@ -294,6 +307,21 @@ class Designer {
         this.scroll = 0;
     }
 
+    tabIndex() {
+        const i = WHICH.findIndex((m) => m[0] === this.which);
+        return i >= 0 ? i : 0;
+    }
+
+    setTab(i) {
+        if (i >= 0 && i < WHICH.length) {
+            this.which = WHICH[i][0];
+            this.editing = false;
+            this.drag = null;
+            this.scroll = clamp(this.scroll, 0, this.maxScroll());
+            this.selected = clamp(this.selected, 0, this.rows().length - 1);
+        }
+    }
+
     canvasNow(which, st) {
         const s = st || this.client.state();
         const key = (which || this.which) === 'map' ? 'map' : 'hud';
@@ -360,6 +388,7 @@ class Designer {
         const st = this.client.state();
         if (this.which === 'card') {
             const cp = rectOnPage('hud', st.hudCard, this.canvasNow('hud', st));
+            if (Math.hypot(cp.x + cp.w - x, cp.y + cp.h - y) < 24) { return { type: 'cardResize' }; }
             if (inRect({ x: cp.x - 14, y: cp.y - 14, w: cp.w + 28, h: cp.h + 28 }, x, y)) { return { type: 'card' }; }
             return null;
         }
@@ -378,7 +407,7 @@ class Designer {
     touch(phase, x, y) {
         if (phase === 1) {
             const h = this.hit(x, y);
-            const r0 = h && h.type === 'card' ? this.client.state().hudCard : this.rectNow();
+            const r0 = h && (h.type === 'card' || h.type === 'cardResize') ? this.client.state().hudCard : this.rectNow();
             this.drag = h ? { hit: h, x0: x, y0: y, s0: this.scroll, r0: Object.assign({}, r0), scrolling: false } : null;
             this.editing = false;
             if (h && h.type === 'row') {
@@ -402,6 +431,8 @@ class Designer {
                 this._moveFocus(x, y);
             } else if (t === 'card') {
                 this._moveCard(x, y);
+            } else if (t === 'cardResize') {
+                this._resizeCard(x, y);
             }
         } else if (phase === 3) {
             const d = this.drag;
@@ -552,6 +583,15 @@ class Designer {
             y: Math.round(clamp(r0.y + dy, 0, Math.max(0, c.h - r0.h))) });
     }
 
+    /* bottom-right handle resizes the HUD turn card live while keeping top-left anchored */
+    _resizeCard(x, y) {
+        const d = this.drag, c = this.canvasNow('hud'), b = previewBox('hud', c), r0 = d.r0;
+        const dx = (x - d.x0) / b.s, dy = (y - d.y0) / b.s;
+        const w = Math.round(clamp(r0.w + dx, 40, Math.max(40, c.w - r0.x)));
+        const h = Math.round(clamp(r0.h + dy, 16, Math.max(16, c.h - r0.y)));
+        this.client.card({ w, h, x: r0.x, y: r0.y });
+    }
+
     /* ---------------- drawing ---------------- */
     draw(cv) {
         const st = this.client.state();
@@ -648,7 +688,7 @@ class Designer {
         const display = this.which === 'map' ? 'map' : 'hud';
         const c = this.canvasNow(display, st);
         const b = previewBox(display, c), r = st[display], hc = st.hudCard;
-        const dragCard = !!(this.drag && this.drag.hit.type === 'card');
+        const dragCard = !!(this.drag && (this.drag.hit.type === 'card' || this.drag.hit.type === 'cardResize'));
         if (this.which === 'card' || dragCard) {
             V.text(cv, `Thẻ rẽ HUD  ${c.w} x ${c.h}`, PREV.x + 20, PREV.y + 32, 26, C.text, { font: 'bold' });
             V.text(cv, `${Math.round(hc.w)} x ${Math.round(hc.h)} tại ${Math.round(hc.x)}, ${Math.round(hc.y)}${!hc.placed ? ' (theo bản đồ)' : ''}`,
@@ -706,7 +746,7 @@ class Designer {
         // help, the map's state (as the older button app showed it) and whether the settings are kept
         const ly = b.y + b.h + 28;
         const help = this.which === 'card'
-            ? 'Kéo thẻ rẽ trên khung HUD để đổi vị trí, hoặc chỉnh ở danh sách.'
+            ? 'Kéo thẻ rẽ để di chuyển, kéo góc dưới phải để đổi kích thước.'
             : (this.which === 'hud' && hc && hc.mode !== 'off'
                 ? 'Kéo bản đồ hoặc thẻ rẽ để di chuyển, kéo dấu + cam vào vị trí xe.'
                 : 'Kéo bản đồ để di chuyển, kéo dấu + cam vào vị trí xe.');
@@ -746,6 +786,12 @@ class Designer {
             cv.fillRect(tx, cp.y + cp.h * 0.6, tw * 0.85, Math.max(2, cp.h * 0.16), C.dim);
         } else {
             cv.fillRect(tx, ay - 2, tw * 0.65, 4, C.text);
+        }
+        /* bottom-right corner handle on the dedicated Turn card tab */
+        if (this.which === 'card') {
+            const hs = 12;
+            cv.roundRect(cp.x + cp.w - hs, cp.y + cp.h - hs, hs, hs, 2, C.focus);
+            cv.strokeRoundRect(cp.x + cp.w - hs, cp.y + cp.h - hs, hs, hs, 2, 1.5, C.thumb);
         }
     }
 
@@ -796,4 +842,4 @@ class Designer {
     }
 }
 
-module.exports = { Designer, sliders, rows, bar, statusLine, previewBox, rectOnPage, focusOnPage, layerQuad, pivotOf, MODES, MODES_NATIVE, WHICH, CARD_MODES, WAZE_CARD_MODES, PREV, LIST };
+module.exports = { Designer, sliders, rows, bar, statusLine, previewBox, rectOnPage, focusOnPage, layerQuad, pivotOf, MODES, MODES_NATIVE, WHICH, TABS, CARD_MODES, WAZE_CARD_MODES, PREV, LIST };

@@ -538,3 +538,41 @@ test('hudctl: dynamic HUD target size (F-series 480x240) updates canvas dimensio
     assert.deepStrictEqual([v.hudCard.canvasW, v.hudCard.canvasH], [480, 240]);
     assert.ok(v.hudCard.w <= 480 && v.hudCard.h <= 240);
 });
+
+test('hudCard: explicit width and height resize independently, persist across restarts, and scale returns to proportional sizing', () => {
+    fs.rmSync(path.join(dir, 'state'), { recursive: true, force: true });
+    const d = new ctl.Daemon();
+    d.proxy.update = () => {};
+    d.saveSoon = () => {};
+    assert.deepStrictEqual([d.state.hudCard.w, d.state.hudCard.h], [null, null]);
+    assert.deepStrictEqual([d.view().hudCard.w, d.view().hudCard.h], [324, 50]);
+
+    /* resizing width keeps current height steady without pinning placed */
+    d.handle({ cmd: 'card', w: 420 });
+    assert.deepStrictEqual([d.state.hudCard.w, d.state.hudCard.h], [420, 50]);
+    assert.strictEqual(d.state.hudCard.placed, false);
+    assert.deepStrictEqual([d.view().hudCard.w, d.view().hudCard.h], [420, 50]);
+    assert.deepStrictEqual([d.layout().hudCard.w, d.layout().hudCard.h], [420, 50]);
+
+    /* resizing height independently */
+    d.handle({ cmd: 'card', h: 84, x: 120, y: 40 });
+    assert.deepStrictEqual([d.state.hudCard.w, d.state.hudCard.h, d.state.hudCard.x, d.state.hudCard.y], [420, 84, 120, 40]);
+    assert.strictEqual(d.state.hudCard.placed, true);
+
+    /* survives restart */
+    d.save();
+    const d2 = new ctl.Daemon();
+    assert.deepStrictEqual([d2.state.hudCard.w, d2.state.hudCard.h], [420, 84]);
+    assert.deepStrictEqual([d2.view().hudCard.w, d2.view().hudCard.h], [420, 84]);
+
+    /* centre restores auto-placement while preserving custom w/h */
+    d.handle({ cmd: 'centre', which: 'card' });
+    assert.strictEqual(d.state.hudCard.placed, false);
+    assert.deepStrictEqual([d.state.hudCard.w, d.state.hudCard.h], [420, 84]);
+
+    /* changing proportional scale clears explicit w/h */
+    d.handle({ cmd: 'card', scale: 1.1 });
+    assert.deepStrictEqual([d.state.hudCard.w, d.state.hudCard.h], [null, null]);
+    assert.deepStrictEqual([d.view().hudCard.w, d.view().hudCard.h], [396, 62]);
+});
+

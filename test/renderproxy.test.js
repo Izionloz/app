@@ -804,3 +804,34 @@ test('proxy 0.21: HUD card alone claims HUD slot with contend 1; array hide hide
         r.close();
     }
 });
+
+test('proxy 0.21: explicit hudCard w and h override scale and update via live set', async () => {
+    const { CARD_HUD } = require('../native/mgux-hud-ctl/renderproxy.js');
+    const layout = {
+        mode: 'both', native: true, virtualMap: false, hide: null, hudShown: true,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0, placed: true },
+        map: null,
+        hudCard: { on: true, placed: true, x: 100, y: 40, w: 420, h: 84, scale: 0.9, opacity: 1, blackBg: true, alone: false }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', x: 364, y: 16, w: 360, h: 56, iw: 4, ih: 2 }));
+        r.waze.write(imageFrameMsg(2, 1, [], Buffer.alloc(32, 255)));
+        await r.waitUp(4);
+        const hc = jsonOf(r.upMsgs, 0).find((j) => j.op === 'layer' && j.ref === 2 + CARD_HUD);
+        assert.ok(hc);
+        assert.deepStrictEqual([hc.x, hc.y, hc.w, hc.h], [100, 40, 420, 84]);
+
+        const n = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { w: 300, h: 64 });
+        r.proxy.apply();
+        await r.waitUp(n + 1);
+        const sets = jsonOf(r.upMsgs, n);
+        assert.strictEqual(sets.length, 1);
+        assert.strictEqual(sets[0].op, 'set');
+        assert.deepStrictEqual([sets[0].ref, sets[0].w, sets[0].h], [2 + CARD_HUD, 300, 64]);
+    } finally {
+        r.close();
+    }
+});
+

@@ -8,13 +8,16 @@
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
 const { HudClient } = require('./hudclient');
-const { Designer } = require('./designer');
+const { Designer, TABS } = require('./designer');
 
 mgu.run({
     async start(ctx) {
         const client = new HudClient({ log: ctx.log });
         const ui = new Designer(client);
         client.open();
+        if (ctx.onTab) {
+            ctx.onTab((i) => ui.setTab(i));
+        }
         ctx.onTouch((phase, x, y) => ui.touch(phase, x, y));
         if (ctx.onKnob) {
             ctx.onKnob((e) => ui.knob(e));      // the iDrive controller: turn, press, push (kit-patch)
@@ -22,7 +25,7 @@ mgu.run({
         ctx.loop('MAIN', 30, () => {
             const t = ctx.theme();
             const cv = ctx.canvas(1600, 520).clear(t.bg);
-            G.frame(cv, t, ['HUD map'], 0, []);
+            G.frame(cv, t, TABS, ui.tabIndex(), []);
             ui.draw(cv);
             return ctx.ui.image('MAIN_GFX', cv);
         });

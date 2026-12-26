@@ -26,13 +26,14 @@ function demoCard(hud) {
     const mr = hud || demoRect('hud');
     const cw = mr.canvasW || CANVAS.hud.w, ch = mr.canvasH || CANVAS.hud.h;
     const scale = cw <= 500 ? 0.75 : 0.9;
-    const w = clamp(Math.round(360 * scale), 40, cw);
-    const h = clamp(Math.round(56 * scale), 16, ch);
+    const iw = 360, ih = 56;
+    const w = clamp(Math.round(iw * scale), 40, cw);
+    const h = clamp(Math.round(ih * scale), 16, ch);
     return {
         mode: 'with_map', placed: false,
         x: clamp(Math.round(mr.x + (mr.w - w) / 2), 0, Math.max(0, cw - w)),
         y: clamp(Math.round(mr.y + 8), 0, Math.max(0, ch - h)),
-        w, h, canvasW: cw, canvasH: ch,
+        w, h, iw, ih, sized: false, canvasW: cw, canvasH: ch,
         scale, scalePct: Math.round(scale * 100),
         opacity: 1, bright: 100, blackBg: true, active: false
     };
@@ -214,11 +215,24 @@ class HudClient {
         const st = this.state();
         const cur = st.hudCard;
         const c = { w: cur.canvasW || CANVAS.hud.w, h: cur.canvasH || CANVAS.hud.h };
-        const iw = Math.round((cur.w || 324) / (cur.scale || 0.9));
-        const ih = Math.round((cur.h || 50) / (cur.scale || 0.9));
+        const iw = cur.iw || 360;
+        const ih = cur.ih || 56;
+        const sizedPatch = patch.w !== undefined || patch.h !== undefined;
         const scale = clamp(patch.scale !== undefined ? patch.scale : cur.scale, 0.5, 1.8);
-        const w = clamp(Math.round(iw * scale), 40, c.w);
-        const h = clamp(Math.round(ih * scale), 16, c.h);
+        let w, h, sized;
+        if (sizedPatch) {
+            w = clamp(Math.round(patch.w !== undefined ? patch.w : cur.w), MIN_W, c.w);
+            h = clamp(Math.round(patch.h !== undefined ? patch.h : cur.h), 16, c.h);
+            sized = true;
+        } else if (patch.scale !== undefined) {
+            w = clamp(Math.round(iw * scale), MIN_W, c.w);
+            h = clamp(Math.round(ih * scale), 16, c.h);
+            sized = false;
+        } else {
+            w = cur.w;
+            h = cur.h;
+            sized = !!cur.sized;
+        }
         const placed = patch.placed === false ? false : (cur.placed || patch.x !== undefined || patch.y !== undefined);
         let x, y;
         if (placed) {
@@ -232,7 +246,7 @@ class HudClient {
         const opacity = clamp(patch.opacity !== undefined ? patch.opacity : cur.opacity, 0.1, 1);
         const local = Object.assign({}, cur, {
             mode: patch.mode !== undefined ? patch.mode : cur.mode,
-            placed, x, y, w, h, scale, scalePct: Math.round(scale * 100),
+            placed, x, y, w, h, iw, ih, sized, scale, scalePct: Math.round(scale * 100),
             opacity, bright: Math.round(opacity * 100),
             blackBg: typeof patch.blackBg === 'boolean' ? patch.blackBg : cur.blackBg
         });
@@ -242,6 +256,12 @@ class HudClient {
             return;
         }
         this.pendCard = Object.assign(this.pendCard || {}, patch);
+        if (patch.scale !== undefined && !sizedPatch) {
+            delete this.pendCard.w;
+            delete this.pendCard.h;
+        } else if (sizedPatch && patch.scale === undefined) {
+            delete this.pendCard.scale;
+        }
         this._scheduleSend();
     }
 

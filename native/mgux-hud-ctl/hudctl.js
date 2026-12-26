@@ -111,6 +111,8 @@ function defaultHudCard(canvas) {
         placed: false,
         x: even((c.w - w) / 2),
         y: c.w < 600 ? 8 : 112,
+        w: null,
+        h: null,
         scale,
         opacity: 1,
         blackBg: true
@@ -122,13 +124,18 @@ function normaliseHudCard(src, canvas) {
     const d = defaultHudCard(c);
     const s = src || {};
     const scale = clamp(Math.round(num(s.scale, d.scale) * 100) / 100, 0.5, 1.8);
-    const w = clamp(Math.round(360 * scale), 40, c.w);
-    const h = clamp(Math.round(56 * scale), 16, c.h);
+    const optDim = (v, lo, hi) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? clamp(even(Number(v)), lo, hi) : null);
+    const w = optDim(s.w, MIN_W, c.w);
+    const h = optDim(s.h, 16, c.h);
+    const effW = w !== null ? w : clamp(Math.round(360 * scale), MIN_W, c.w);
+    const effH = h !== null ? h : clamp(Math.round(56 * scale), 16, c.h);
     return {
         mode: CARD_MODES.indexOf(s.mode) >= 0 ? s.mode : d.mode,
         placed: s.placed === true,
-        x: clamp(even(num(s.x, d.x)), 0, Math.max(0, c.w - w)),
-        y: clamp(even(num(s.y, d.y)), 0, Math.max(0, c.h - h)),
+        x: clamp(even(num(s.x, d.x)), 0, Math.max(0, c.w - effW)),
+        y: clamp(even(num(s.y, d.y)), 0, Math.max(0, c.h - effH)),
+        w,
+        h,
         scale,
         opacity: clamp(Math.round(num(s.opacity, 1) * 100) / 100, 0.1, 1),
         blackBg: s.blackBg !== false
@@ -355,6 +362,8 @@ class Daemon {
             placed: hc.placed,
             x: hc.x,
             y: hc.y,
+            w: hc.w,
+            h: hc.h,
             scale: hc.scale,
             opacity: hc.opacity,
             blackBg: hc.blackBg,
@@ -370,8 +379,8 @@ class Daemon {
         const ci = this.proxy.cardInfo();
         const iw = ci.active ? ci.iw : 360;
         const ih = ci.active ? ci.ih : (st.turn_card === 'bottom' ? 34 : 56);
-        const w = clamp(Math.round(iw * hc.scale), 40, c.w);
-        const h = clamp(Math.round(ih * hc.scale), 16, c.h);
+        const w = hc.w !== null ? clamp(Math.round(hc.w), MIN_W, c.w) : clamp(Math.round(iw * hc.scale), MIN_W, c.w);
+        const h = hc.h !== null ? clamp(Math.round(hc.h), 16, c.h) : clamp(Math.round(ih * hc.scale), 16, c.h);
         let x, y;
         if (hc.placed) {
             x = clamp(Math.round(hc.x), 0, Math.max(0, c.w - w));
@@ -384,7 +393,8 @@ class Daemon {
                 : clamp(Math.round(mr.y + 8), 0, Math.max(0, c.h - h));
         }
         return {
-            mode: hc.mode, placed: hc.placed, x, y, w, h, canvasW: c.w, canvasH: c.h,
+            mode: hc.mode, placed: hc.placed, x, y, w, h, iw, ih, sized: hc.w !== null || hc.h !== null,
+            canvasW: c.w, canvasH: c.h,
             scale: hc.scale, scalePct: Math.round(hc.scale * 100),
             opacity: hc.opacity, bright: Math.round(hc.opacity * 100),
             blackBg: hc.blackBg,
@@ -620,13 +630,23 @@ class Daemon {
         case 'card': {
             const hudC = this.canvasOf('hud');
             const cur = this.state.hudCard;
-            const auto = !cur.placed ? this.hudCardView() : cur;
+            const viewNow = this.hudCardView();
             const moved = msg.x !== undefined || msg.y !== undefined;
-            const next = Object.assign({}, cur, moved ? { x: auto.x, y: auto.y, placed: true } : {});
+            const sized = msg.w !== undefined || msg.h !== undefined;
+            const next = Object.assign({}, cur, moved && !cur.placed ? { x: viewNow.x, y: viewNow.y, placed: true } : {});
             if (CARD_MODES.indexOf(msg.mode) >= 0) { next.mode = msg.mode; }
             if (msg.placed === false) { next.placed = false; }
             if (msg.x !== undefined) { next.x = num(msg.x, next.x); }
             if (msg.y !== undefined) { next.y = num(msg.y, next.y); }
+            if (sized) {
+                if (next.w === null) { next.w = viewNow.w; }
+                if (next.h === null) { next.h = viewNow.h; }
+                if (msg.w !== undefined) { next.w = msg.w === null ? null : num(msg.w, next.w); }
+                if (msg.h !== undefined) { next.h = msg.h === null ? null : num(msg.h, next.h); }
+            } else if (msg.scale !== undefined) {
+                next.w = null;
+                next.h = null;
+            }
             if (msg.scale !== undefined) { next.scale = num(msg.scale, next.scale); }
             if (msg.opacity !== undefined) { next.opacity = num(msg.opacity, next.opacity); }
             if (typeof msg.blackBg === 'boolean') { next.blackBg = msg.blackBg; }

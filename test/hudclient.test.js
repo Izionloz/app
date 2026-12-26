@@ -479,4 +479,75 @@ test('designer hud tab: dragging the turn card directly moves hudCard independen
     assert.strictEqual(d.drag && d.drag.hit.type, 'body');
 });
 
+test('designer tabs: separate top-level header tabs switch between HUD map, Cluster, and Turn card', () => {
+    const D = require('../designer/app/designer.js');
+    assert.deepStrictEqual(D.TABS, ['HUD map', 'Cluster', 'Turn card']);
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    assert.strictEqual(d.tabIndex(), 0);
+    d.editing = true;
+    d.setTab(2);
+    assert.strictEqual(d.which, 'card');
+    assert.strictEqual(d.tabIndex(), 2);
+    assert.strictEqual(d.editing, false);
+    d.setTab(1);
+    assert.strictEqual(d.which, 'map');
+    assert.strictEqual(d.tabIndex(), 1);
+    d.setTab(0);
+    assert.strictEqual(d.which, 'hud');
+    assert.strictEqual(d.tabIndex(), 0);
+    d.setTab(99);
+    assert.strictEqual(d.which, 'hud', 'out-of-range tab index ignored');
+});
+
+test('designer card size: cardWidth, cardTall sliders and corner handle resize the turn card independently', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    d.setTab(2);
+
+    const at = (id) => {
+        const r = d.rows().find((x) => x.id === id);
+        assert.ok(r, `row ${id} exists on Turn card tab`);
+        d.scroll = Math.max(0, Math.min(d.maxScroll(), r.top - 40));
+        return { r, b: D.bar(D.LIST.x, d.rowY(r), D.LIST.w) };
+    };
+    const tap = (x, y) => { d.touch(1, x, y); d.touch(3, x, y); };
+
+    const hc0 = Object.assign({}, c.state().hudCard);
+    const cw = at('cardWidth');
+    tap(cw.b.plus.x + 20, cw.b.cy);
+    assert.strictEqual(c.state().hudCard.w, hc0.w + 4);
+    assert.strictEqual(c.state().hudCard.h, hc0.h, 'height untouched when widening');
+    assert.strictEqual(c.state().hudCard.placed, false, 'stays auto-placed until moved');
+
+    const ch = at('cardTall');
+    tap(ch.b.plus.x + 20, ch.b.cy);
+    assert.strictEqual(c.state().hudCard.h, hc0.h + 4);
+    assert.strictEqual(c.state().hudCard.w, hc0.w + 4, 'width untouched when making taller');
+
+    /* corner drag handle at bottom-right of turn card pill resizes w & h live */
+    const hc1 = Object.assign({}, c.state().hudCard);
+    const b = D.previewBox('hud');
+    const cp = D.rectOnPage('hud', hc1);
+    const hx = cp.x + cp.w, hy = cp.y + cp.h;
+    d.touch(1, hx, hy);
+    assert.strictEqual(d.drag && d.drag.hit.type, 'cardResize', 'corner handle hits cardResize');
+    d.touch(2, hx + 40 * b.s, hy + 20 * b.s);
+    d.touch(3, hx + 40 * b.s, hy + 20 * b.s);
+    assert.strictEqual(c.state().hudCard.w, hc1.w + 40);
+    assert.strictEqual(c.state().hudCard.h, hc1.h + 20);
+    assert.strictEqual(c.state().hudCard.x, hc1.x, 'top-left stays anchored during corner resize');
+    assert.strictEqual(c.state().hudCard.y, hc1.y);
+    assert.strictEqual(c.state().hudCard.placed, true);
+
+    /* stepping cardScale returns to proportional sizing */
+    const sc = at('cardScale');
+    tap(sc.b.plus.x + 20, sc.b.cy);
+    const hc2 = c.state().hudCard;
+    assert.strictEqual(hc2.w, Math.round(360 * hc2.scale));
+    assert.strictEqual(hc2.h, Math.round(56 * hc2.scale));
+});
+
+
 
