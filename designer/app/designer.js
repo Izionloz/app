@@ -347,11 +347,17 @@ class Designer {
 
     setTab(i) {
         if (i >= 0 && i < WHICH.length) {
+            const changed = this.which !== WHICH[i][0];
             this.which = WHICH[i][0];
             this.editing = false;
             this.drag = null;
-            this.scroll = clamp(this.scroll, 0, this.maxScroll());
-            this.selected = clamp(this.selected, 0, this.rows().length - 1);
+            if (changed) {
+                this.scroll = 0;
+                this.selected = 0;
+            } else {
+                this.scroll = clamp(this.scroll, 0, this.maxScroll());
+                this.selected = clamp(this.selected, 0, this.rows().length - 1);
+            }
         }
     }
 
@@ -449,6 +455,7 @@ class Designer {
                     this._slider(h.i, x);
                 }
             }
+            return !!this.drag;
         } else if (phase === 2 && this.drag) {
             const d = this.drag, t = d.hit.type;
             if (t === 'row' && d.hit.part === 'track') {
@@ -467,6 +474,7 @@ class Designer {
             } else if (t === 'cardResize') {
                 this._resizeCard(x, y);
             }
+            return true;
         } else if (phase === 3) {
             const d = this.drag;
             if (d && d.hit.type === 'row' && !d.scrolling) {
@@ -476,13 +484,16 @@ class Designer {
                 }
             }
             this.drag = null;
+            return !!d;
         }
+        return false;
     }
 
     /* ---------------- the iDrive controller ----------------
      * Like the car's own settings pages: turning moves the red row; a press on a setting starts changing it (the
      * row gets a white frame) and turning then steps its value, a press or a push left ends that; a press on a
-     * choice or a command runs it. Pushed left with nothing being changed is left to the kit (it leaves the app). */
+     * choice or a command runs it. At row 0, pushing up or turning counter-clockwise hands focus to the header tabs;
+     * pushed left with nothing being changed is left to the kit (it leaves the app). */
     knob(e) {
         const rs = this.rows();
         this.selected = clamp(this.selected, 0, rs.length - 1);
@@ -491,6 +502,9 @@ class Designer {
             if (this.editing && (e.tilt === 'W' || e.tilt === 'N' || e.tilt === 'S')) {
                 this.editing = false;
                 if (e.tilt === 'W') { return true; }
+            }
+            if (e.tilt === 'N' && this.selected === 0) {
+                return false;
             }
             if (e.tilt === 'N' || e.tilt === 'S') {
                 this.select(this.selected + (e.tilt === 'N' ? -1 : 1));
@@ -508,6 +522,7 @@ class Designer {
                 for (let i = 0; i < n; i++) { this.step(row.def, e.turn > 0 ? 1 : -1); }
             } else {
                 this.editing = false;
+                if (this.selected === 0 && e.turn < 0) { return false; }
                 this.select(this.selected + e.turn);
             }
             return true;

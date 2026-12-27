@@ -607,6 +607,178 @@ test('designer card colors: cardBg and cardFg cycle palette colors, sync blackBg
     assert.ok(cols.includes('#ffe830'), 'yellow foreground still drawn in clear mode');
 });
 
+test('designer knob & touch: row 0 hands up/CCW to header tabs, touch returns true on page and false in header', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+
+    /* header area touch returns false so kit handles tab taps; page area returns true so kit routes drag */
+    assert.strictEqual(d.touch(1, 300, 12), false, 'header touch is left to the kit');
+    assert.strictEqual(d.touch(1, 300, 90), true, 'list touch is taken by the page');
+    d.touch(3, 300, 90);
+
+    /* at row 0 (not editing), tilting N or turning CCW returns false so kit focuses header tabs */
+    d.selected = 0;
+    assert.strictEqual(d.knob({ tilt: 'N' }), false, 'tilt N at row 0 hands off to header tabs');
+    assert.strictEqual(d.knob({ turn: -1 }), false, 'turn CCW at row 0 hands off to header tabs');
+    assert.strictEqual(d.knob({ turn: 2 }), true, 'turn CW moves down the list');
+    assert.strictEqual(d.selected, 2);
+    assert.strictEqual(d.knob({ turn: -10 }), true, 'turn CCW from row > 0 clamps to row 0 and stays on list');
+    assert.strictEqual(d.selected, 0);
+
+    /* switching to another tab resets row focus and scroll to top */
+    d.select(d.rows().length - 1);
+    assert.ok(d.selected > 0);
+    d.setTab(2);
+    assert.strictEqual(d.which, 'card');
+    assert.strictEqual(d.selected, 0);
+    assert.strictEqual(d.scroll, 0);
+});
+
+test('kit-patch display.js: rotary knob works with gate, Store-update reconnect, FrontCCU fallback, and header tabs', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const EventEmitter = require('events');
+    const D = require('../designer/app/designer.js');
+
+    const src = fs.readFileSync(path.join(__dirname, '..', 'designer', 'kit-patch', 'display.js'), 'utf8');
+    class FakeRenderClient extends EventEmitter {
+        constructor() {
+            super();
+            this.ready = true;
+            this.native = true;
+            this.touch = true;
+            this.screen = { w: 1920, h: 720 };
+            this.info = { touch: true, controller: false, frontGate: true };
+            this.grabbing = false;
+            this.reconnects = 0;
+        }
+        static available() { return false; }
+        connect() {}
+        place() {}
+        show() {}
+        claim() {}
+        grab(on) { this.grabbing = !!on; }
+        wheel() {}
+        frame() {}
+        close() {}
+        reconnect() { this.reconnects++; return true; }
+    }
+    const stubRequire = (id) => {
+        if (id === './record') { return { Recorder: class { constructor() {} reset() {} words() { return new Uint32Array(0); } }, play() {} }; }
+        if (id === './canvas') { return { Canvas: class { clear() { return this; } } }; }
+        if (id === './renderd') { return { RenderClient: FakeRenderClient }; }
+        if (id === './gauges') { return { onConfirm() {}, onLayerDrop() {}, header() { return 400; }, menuBar() {}, withAlpha: (c) => c }; }
+        if (id === './credits') { return { drawCredit() {} }; }
+        return require(id);
+    };
+    const mod = { exports: {} };
+    vm.runInNewContext(`(function(require, module, exports) {\n${src}\n})`, { Buffer, Uint32Array, process, console, setTimeout, clearTimeout, setInterval, clearInterval, Date, Math, Promise, Set, Map, JSON, Object, Array, Number, String, Boolean })(stubRequire, mod, mod.exports);
+    const { Display } = mod.exports;
+
+    const backCalls = [];
+    const ui = {
+        onVisible() {},
+        onFocus() {},
+        isVisible: (n) => n === 'MAIN',
+        hasFocus: () => true,
+        close: (n) => { backCalls.push(n); return Promise.resolve(); },
+    };
+    const log = { info() {}, warn() {}, error() {} };
+    const spec = { id: 'hud_designer', title: 'HUD map', screens: [{ name: 'MAIN', kind: 'canvas', title: 'HUD map', bar: false, buttons: [] }] };
+    const settings = { get: () => 'full', onChange() {} };
+    const disp = new Display(ui, log, spec, settings, () => ({ bg: '#0b0c0f', accent: '#ff2f3a', sel: '#ff2f3a' }));
+    try {
+        const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+        const d = new D.Designer(c);
+        d.selected = 0;
+        const gpu = disp.gpu = new FakeRenderClient();
+        disp.place = { x: 0, y: 0, w: 1920, h: 720, scale: 1, ox: 84, oy: 80, full: true };
+        disp.tabInfo = { tabs: D.TABS, sel: 0, badges: [] };
+        disp.tabs = D.TABS.map((_, i) => ({ i, x: 100 + i * 160, y: -30, w: 140, h: 50 }));
+        disp.onTab = (i) => { d.setTab(i); disp.tabInfo = { tabs: D.TABS, sel: d.tabIndex(), badges: [] }; };
+        disp.onTouch = (ph, x, y) => d.touch(ph, x, y);
+        disp.onKnob = (e) => d.knob(e);
+
+        /* 1. FrontCCU fallback when info.controller === false (no controller gate in HMI) */
+        assert.strictEqual(typeof disp.frontCcu, 'function', 'Display exposes frontCcu()');
+        let frontFn = null;
+        disp.frontCcu({
+            watch: (iface, inst, h) => {
+                assert.strictEqual(iface, 'de.bmw.infotainment.controlelements.FrontCCU');
+                assert.strictEqual(inst, '1');
+                frontFn = h.statusRotaryEncoderState;
+                return Promise.resolve({});
+            }
+        });
+        disp._frontCcuWanted();
+        assert.ok(frontFn, 'FrontCCU watched when renderer offers no controller');
+
+        /* initial state + CW turn moves row 0 -> 1 */
+        frontFn({ frontRotaryEncoderOperation: 10, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        frontFn({ frontRotaryEncoderOperation: 11, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(d.selected, 1, 'FrontCCU turn CW moves to row 1');
+        /* CCW back to 0, then one more CCW focuses header tab 0 */
+        frontFn({ frontRotaryEncoderOperation: 10, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(d.selected, 0);
+        assert.ok(disp.focusTab == null);
+        frontFn({ frontRotaryEncoderOperation: 9, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(disp.focusTab, 0, 'CCW at row 0 moves focus to header tab');
+        /* CW across tabs: 0 -> 1 -> 2 (Turn card), then press opens Turn card and returns to rows */
+        frontFn({ frontRotaryEncoderOperation: 11, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(disp.focusTab, 2, 'CW moves across header tabs to Turn card');
+        frontFn({ frontRotaryEncoderOperation: 11, frontRotaryEncoderPushButton: 'DREHGEBER_KURZ_GEDRUECKT', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(d.which, 'card', 'press on Turn card header tab switches to Turn card');
+        assert.strictEqual(disp.focusTab, null, 'opening tab returns focus to list rows');
+        frontFn({ frontRotaryEncoderOperation: 11, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        /* N and W tilts are left to HMI in FrontCCU fallback (not passed as _back) */
+        frontFn({ frontRotaryEncoderOperation: 11, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'WEST_KURZ_GEDRUECKT' });
+        assert.strictEqual(backCalls.length, 0, 'FrontCCU leaves W tilt to HMI');
+
+        /* 2. Store-update reconnect retry (_ctlRetry) when in front without controller */
+        disp._ctlRetry(gpu);
+        assert.strictEqual(gpu.reconnects, 1, '_ctlRetry reconnects renderer on iDrive 7 when controller unavailable');
+
+        /* 3. Controller gate active (info.controller === true): interleaved FrontCCU loses no knob step, W tilt exits */
+        gpu.info.controller = true;
+        d.setTab(0);
+        disp._ccu({ frontRotaryEncoderOperation: 50, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+        frontFn({ frontRotaryEncoderOperation: 50, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        disp._ccu({ frontRotaryEncoderOperation: 51, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+        frontFn({ frontRotaryEncoderOperation: 51, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        disp._ccu({ frontRotaryEncoderOperation: 52, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+        assert.strictEqual(d.selected, 2, 'each gate step advances without FrontCCU clobbering ccuLast');
+        /* turning CW past last header tab drops back into list; tilt W at row 0 calls _back() */
+        disp._focus({ k: 'tab:2', tab: 2 });
+        disp._ccu({ frontRotaryEncoderOperation: 53, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+        assert.strictEqual(disp.focusTab, null, 'turning CW past last header tab returns to page');
+        d.selected = 0;
+        disp._ccu({ frontRotaryEncoderOperation: 53, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 10 });
+        assert.strictEqual(backCalls.length, 1, 'gate tilt W at row 0 leaves app');
+
+        /* 4. Touching a header tab switches tab, touching page drags and clears header tab focus */
+        disp._focus({ k: 'tab:0', tab: 0 });
+        disp._touch(1, 280, -10);
+        disp._touch(3, 280, -10);
+        assert.strictEqual(d.which, 'map', 'tapping Cluster header tab switches to map');
+        disp._focus({ k: 'tab:1', tab: 1 });
+        disp._touch(1, 300, 90);
+        assert.strictEqual(disp.focusTab, null, 'touching page clears header tab focus');
+        disp._touch(3, 300, 90);
+
+        /* 5. Software / non-native fallback: FrontCCU still drives onKnob when renderer has no own() */
+        disp.gpu = null;
+        d.setTab(0);
+        frontFn({ frontRotaryEncoderOperation: 80, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        frontFn({ frontRotaryEncoderOperation: 81, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        assert.strictEqual(d.selected, 1, 'FrontCCU drives onKnob even without GPU renderer');
+    } finally {
+        if (disp.poll) { clearInterval(disp.poll); }
+        if (disp.keepTimer) { clearInterval(disp.keepTimer); }
+    }
+});
+
 
 
 

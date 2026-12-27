@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: cauliflowermossgrape/idrive7-apps
-          ref: 990c105870edb21bd8f23796fcf95182530790e8
+          ref: d2b1dabb135dd110686bc7cbad771c3f0d15945c
           path: .kit
           persist-credentials: false
       # the EVA cluster app is built with bimmer-lab/apps (MIT), at the commit its patch (eva/engine.patch) was made against
