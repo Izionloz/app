@@ -35,7 +35,7 @@ function demoCard(hud) {
         y: clamp(Math.round(mr.y + 8), 0, Math.max(0, ch - h)),
         w, h, iw, ih, sized: false, canvasW: cw, canvasH: ch,
         scale, scalePct: Math.round(scale * 100),
-        opacity: 1, bright: 100, blackBg: true, active: false
+        opacity: 1, bright: 100, bgColor: 'black', fgColor: 'white', blackBg: true, active: false
     };
 }
 
@@ -244,11 +244,16 @@ class HudClient {
             y = clamp(Math.round(mr.y + 8), 0, Math.max(0, c.h - h));
         }
         const opacity = clamp(patch.opacity !== undefined ? patch.opacity : cur.opacity, 0.1, 1);
+        const bgColor = typeof patch.bgColor === 'string'
+            ? patch.bgColor
+            : (typeof patch.blackBg === 'boolean' ? (patch.blackBg ? 'black' : 'slate') : (cur.bgColor || (cur.blackBg === false ? 'slate' : 'black')));
+        const fgColor = typeof patch.fgColor === 'string' ? patch.fgColor : (cur.fgColor || 'white');
+        const blackBg = bgColor === 'black';
         const local = Object.assign({}, cur, {
             mode: patch.mode !== undefined ? patch.mode : cur.mode,
             placed, x, y, w, h, iw, ih, sized, scale, scalePct: Math.round(scale * 100),
             opacity, bright: Math.round(opacity * 100),
-            blackBg: typeof patch.blackBg === 'boolean' ? patch.blackBg : cur.blackBg
+            bgColor, fgColor, blackBg
         });
         const target = this.connected() ? this.hs : this.demo;
         target.hudCard = local;
@@ -261,6 +266,11 @@ class HudClient {
             delete this.pendCard.h;
         } else if (sizedPatch && patch.scale === undefined) {
             delete this.pendCard.scale;
+        }
+        if (patch.bgColor !== undefined) {
+            delete this.pendCard.blackBg;
+        } else if (patch.blackBg !== undefined) {
+            delete this.pendCard.bgColor;
         }
         this._scheduleSend();
     }

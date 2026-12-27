@@ -38,6 +38,38 @@ const WHICH = [['hud', 'Bản đồ HUD'], ['map', 'Bản đồ đồng hồ'], 
 const TABS = ['HUD map', 'Cluster', 'Turn card'];
 const CARD_MODES = [['with_map', 'Cùng bản đồ HUD'], ['always', 'Luôn hiện'], ['off', 'Tắt']];
 const WAZE_CARD_MODES = [['top', 'Phía trên'], ['bottom', 'Phía dưới'], ['phone', 'Trên điện thoại'], ['off', 'Tắt']];
+const CARD_BG_COLORS = [
+    ['black', 'Đen HUD', '#06070a'],
+    ['clear', 'Không nền', null],
+    ['slate', 'Xám gốc', '#10141c'],
+    ['navy', 'Xanh dương', '#0a2860'],
+    ['green', 'Xanh lá', '#0c4424'],
+    ['red', 'Đỏ BMW', '#6c0e14'],
+    ['amber', 'Cam BMW', '#783408'],
+    ['purple', 'Tím đậm', '#3e1266'],
+    ['white', 'Trắng sáng', '#f0f4f8']
+];
+const CARD_FG_COLORS = [
+    ['white', 'Trắng', '#ffffff'],
+    ['amber', 'Cam BMW', '#ffa81c'],
+    ['yellow', 'Vàng sáng', '#ffe830'],
+    ['green', 'Xanh lá', '#40f080'],
+    ['cyan', 'Xanh ngọc', '#40e0ff'],
+    ['blue', 'Xanh dương', '#5ca8ff'],
+    ['red', 'Đỏ sáng', '#ff4848'],
+    ['magenta', 'Hồng tím', '#ff6ce4'],
+    ['black', 'Đen', '#101216']
+];
+
+function cardBgOf(hc) {
+    const k = (hc && hc.bgColor) || (hc && hc.blackBg === false ? 'slate' : 'black');
+    return CARD_BG_COLORS.find((c) => c[0] === k) || CARD_BG_COLORS[0];
+}
+
+function cardFgOf(hc) {
+    const k = (hc && hc.fgColor) || 'white';
+    return CARD_FG_COLORS.find((c) => c[0] === k) || CARD_FG_COLORS[0];
+}
 
 const pct = (v) => `${Math.round(v * 100)} %`;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -146,7 +178,8 @@ function rows(which, opts) {
         if (waze && waze.hasTurnCard) {
             out.push({ kind: 'choice', id: 'wazeCard', label: 'Kiểu thẻ rẽ (waze)', h: 76 });
         }
-        out.push({ kind: 'choice', id: 'cardBlackBg', label: 'Nền đen trong suốt HUD', h: 76 });
+        out.push({ kind: 'choice', id: 'cardBg', label: 'Màu nền thẻ rẽ', h: 76 });
+        out.push({ kind: 'choice', id: 'cardFg', label: 'Màu chữ thẻ rẽ', h: 76 });
     } else if (which === 'map') {
         if (waze && waze.hasTurnCard) {
             out.push({ kind: 'choice', id: 'wazeCard', label: 'Kiểu thẻ rẽ (waze)', h: 76 });
@@ -520,8 +553,14 @@ class Designer {
             const cur = this.client.state().hudCard.mode;
             const i = CARD_MODES.findIndex((m) => m[0] === cur);
             this.client.card({ mode: CARD_MODES[(i + 1) % CARD_MODES.length][0] });
-        } else if (r.kind === 'choice' && r.id === 'cardBlackBg') {
-            this.client.card({ blackBg: !this.client.state().hudCard.blackBg });
+        } else if (r.kind === 'choice' && r.id === 'cardBg') {
+            const cur = cardBgOf(this.client.state().hudCard)[0];
+            const i = CARD_BG_COLORS.findIndex((m) => m[0] === cur);
+            this.client.card({ bgColor: CARD_BG_COLORS[(i + 1) % CARD_BG_COLORS.length][0] });
+        } else if (r.kind === 'choice' && r.id === 'cardFg') {
+            const cur = cardFgOf(this.client.state().hudCard)[0];
+            const i = CARD_FG_COLORS.findIndex((m) => m[0] === cur);
+            this.client.card({ fgColor: CARD_FG_COLORS[(i + 1) % CARD_FG_COLORS.length][0] });
         } else if (r.kind === 'choice' && r.id === 'wazeCard') {
             const cur = w && w.turnCard ? w.turnCard : 'top';
             const i = WAZE_CARD_MODES.findIndex((m) => m[0] === cur);
@@ -605,7 +644,8 @@ class Designer {
         case 'mode': return (MODES_NATIVE.find((m) => m[0] === st.mode) || ['', '-'])[1];
         case 'which': return (WHICH.find((m) => m[0] === this.which) || ['', ''])[1];
         case 'cardMode': return (CARD_MODES.find((m) => m[0] === st.hudCard.mode) || ['', '-'])[1];
-        case 'cardBlackBg': return st.hudCard.blackBg ? 'Bật' : 'Tắt';
+        case 'cardBg': return cardBgOf(st.hudCard)[1];
+        case 'cardFg': return cardFgOf(st.hudCard)[1];
         case 'wazeCard': return (WAZE_CARD_MODES.find((m) => m[0] === (w && w.turnCard)) || ['', '-'])[1];
         case 'hudKeepShown': return w && w.hudKeepShown === 1 ? 'Bật' : 'Tắt';
         case 'hideBmwGuidance': return w && w.hideBmwGuidance === 1 ? 'Bật' : 'Tắt';
@@ -642,10 +682,21 @@ class Designer {
                 V.text(cv, row.label, LIST.x + 28, y + row.h / 2 + 11, 31, C.text);
                 const value = this._choiceValue(row, st, w);
                 const rx = LIST.x + LIST.w - 30;
-                if (value) {
-                    V.text(cv, value, rx - 26, y + row.h / 2 + 10, 28, lit ? C.text : C.dim, { align: 'right' });
-                }
                 const cy = y + row.h / 2;
+                let textRight = rx - 26;
+                if (row.id === 'cardBg' || row.id === 'cardFg') {
+                    const entry = row.id === 'cardBg' ? cardBgOf(st.hudCard) : cardFgOf(st.hudCard);
+                    const sx = rx - 48, sy = cy - 12, ss = 24;
+                    cv.roundRect(sx, sy, ss, ss, 4, entry[2] || '#0b0c0f');
+                    cv.strokeRoundRect(sx, sy, ss, ss, 4, 1.5, lit ? C.text : C.dim);
+                    if (!entry[2]) {
+                        cv.line(sx + 3, sy + ss - 3, sx + ss - 3, sy + 3, 2, C.redLit);
+                    }
+                    textRight = sx - 12;
+                }
+                if (value) {
+                    V.text(cv, value, textRight, y + row.h / 2 + 10, 28, lit ? C.text : C.dim, { align: 'right' });
+                }
                 cv.polyline([[rx - 8, cy - 11], [rx + 3, cy], [rx - 8, cy + 11]], 3, lit ? C.text : C.dim);
             }
         });
@@ -765,27 +816,31 @@ class Designer {
         V.text(cv, saved, PREV.x + 20, ly + 56, 20, col);
     }
 
-    /* turn card overlay preview on the HUD canvas (black transparent plate or slate plate, arrow + distance/road bars) */
+    /* turn card overlay preview on the HUD canvas in the chosen background & foreground colors */
     _drawCardPreview(cv, cp, hc, lit) {
         const active = this.which === 'card' || !!lit;
-        const bg = hc.blackBg ? '#06070a' : '#10141c';
+        const bgEntry = cardBgOf(hc), fgEntry = cardFgOf(hc);
+        const fg = fgEntry[2];
+        const fgDim = fgEntry[0] === 'black' ? '#4a4e58' : fg;
         const border = active ? C.focus : (hc.active ? '#46d369' : '#6c7a89');
-        cv.roundRect(cp.x, cp.y, cp.w, cp.h, 6, bg);
+        if (bgEntry[2]) {
+            cv.roundRect(cp.x, cp.y, cp.w, cp.h, 6, bgEntry[2]);
+        }
         cv.strokeRoundRect(cp.x, cp.y, cp.w, cp.h, 6, active ? 3 : 1.5, border);
         /* left turn arrow */
         const ah = Math.max(8, cp.h * 0.56);
         const ax = cp.x + Math.max(8, cp.h * 0.38);
         const ay = cp.y + cp.h / 2;
-        cv.polyline([[ax + ah * 0.35, ay + ah * 0.4], [ax + ah * 0.35, ay - ah * 0.15], [ax - ah * 0.3, ay - ah * 0.15]], 2.5, C.text);
-        cv.polyline([[ax - ah * 0.05, ay - ah * 0.4], [ax - ah * 0.35, ay - ah * 0.15], [ax - ah * 0.05, ay + ah * 0.1]], 2.5, C.text);
+        cv.polyline([[ax + ah * 0.35, ay + ah * 0.4], [ax + ah * 0.35, ay - ah * 0.15], [ax - ah * 0.3, ay - ah * 0.15]], 2.5, fg);
+        cv.polyline([[ax - ah * 0.05, ay - ah * 0.4], [ax - ah * 0.35, ay - ah * 0.15], [ax - ah * 0.05, ay + ah * 0.1]], 2.5, fg);
         /* distance + road bars */
         const tx = ax + ah * 0.85;
         const tw = Math.max(12, cp.x + cp.w - tx - 10);
         if (cp.h >= 24) {
-            cv.fillRect(tx, cp.y + cp.h * 0.24, tw * 0.42, Math.max(3, cp.h * 0.2), C.text);
-            cv.fillRect(tx, cp.y + cp.h * 0.6, tw * 0.85, Math.max(2, cp.h * 0.16), C.dim);
+            cv.fillRect(tx, cp.y + cp.h * 0.24, tw * 0.42, Math.max(3, cp.h * 0.2), fg);
+            cv.fillRect(tx, cp.y + cp.h * 0.6, tw * 0.85, Math.max(2, cp.h * 0.16), fgDim);
         } else {
-            cv.fillRect(tx, ay - 2, tw * 0.65, 4, C.text);
+            cv.fillRect(tx, ay - 2, tw * 0.65, 4, fg);
         }
         /* bottom-right corner handle on the dedicated Turn card tab */
         if (this.which === 'card') {
@@ -842,4 +897,4 @@ class Designer {
     }
 }
 
-module.exports = { Designer, sliders, rows, bar, statusLine, previewBox, rectOnPage, focusOnPage, layerQuad, pivotOf, MODES, MODES_NATIVE, WHICH, TABS, CARD_MODES, WAZE_CARD_MODES, PREV, LIST };
+module.exports = { Designer, sliders, rows, bar, statusLine, previewBox, rectOnPage, focusOnPage, layerQuad, pivotOf, MODES, MODES_NATIVE, WHICH, TABS, CARD_MODES, WAZE_CARD_MODES, CARD_BG_COLORS, CARD_FG_COLORS, PREV, LIST };

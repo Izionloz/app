@@ -29,7 +29,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const cp = require('child_process');
-const { RenderProxy } = require('./renderproxy.js');
+const { RenderProxy, CARD_BG_RGB, CARD_FG_RGB } = require('./renderproxy.js');
 const { WazeStatus, wazeProcessRunning } = require('./wazestatus.js');
 const { WazeControl } = require('./wazecontrol.js');
 
@@ -115,6 +115,8 @@ function defaultHudCard(canvas) {
         h: null,
         scale,
         opacity: 1,
+        bgColor: 'black',
+        fgColor: 'white',
         blackBg: true
     };
 }
@@ -129,6 +131,10 @@ function normaliseHudCard(src, canvas) {
     const h = optDim(s.h, 16, c.h);
     const effW = w !== null ? w : clamp(Math.round(360 * scale), MIN_W, c.w);
     const effH = h !== null ? h : clamp(Math.round(56 * scale), 16, c.h);
+    const bgColor = typeof s.bgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_BG_RGB, s.bgColor)
+        ? s.bgColor : (s.blackBg === false ? 'slate' : 'black');
+    const fgColor = typeof s.fgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, s.fgColor)
+        ? s.fgColor : 'white';
     return {
         mode: CARD_MODES.indexOf(s.mode) >= 0 ? s.mode : d.mode,
         placed: s.placed === true,
@@ -138,7 +144,9 @@ function normaliseHudCard(src, canvas) {
         h,
         scale,
         opacity: clamp(Math.round(num(s.opacity, 1) * 100) / 100, 0.1, 1),
-        blackBg: s.blackBg !== false
+        bgColor,
+        fgColor,
+        blackBg: bgColor === 'black'
     };
 }
 
@@ -366,6 +374,8 @@ class Daemon {
             h: hc.h,
             scale: hc.scale,
             opacity: hc.opacity,
+            bgColor: hc.bgColor,
+            fgColor: hc.fgColor,
             blackBg: hc.blackBg,
             position: st.turn_card === 'bottom' ? 'bottom' : 'top',
             keepShown: Number(st.hud_keep_shown) === 1
@@ -397,7 +407,7 @@ class Daemon {
             canvasW: c.w, canvasH: c.h,
             scale: hc.scale, scalePct: Math.round(hc.scale * 100),
             opacity: hc.opacity, bright: Math.round(hc.opacity * 100),
-            blackBg: hc.blackBg,
+            bgColor: hc.bgColor, fgColor: hc.fgColor, blackBg: hc.blackBg,
             dx: Math.round(x + w / 2 - c.w / 2), dy: Math.round(y + h / 2 - c.h / 2),
             active: ci.active
         };
@@ -649,7 +659,16 @@ class Daemon {
             }
             if (msg.scale !== undefined) { next.scale = num(msg.scale, next.scale); }
             if (msg.opacity !== undefined) { next.opacity = num(msg.opacity, next.opacity); }
-            if (typeof msg.blackBg === 'boolean') { next.blackBg = msg.blackBg; }
+            if (typeof msg.bgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_BG_RGB, msg.bgColor)) {
+                next.bgColor = msg.bgColor;
+                next.blackBg = msg.bgColor === 'black';
+            } else if (typeof msg.blackBg === 'boolean') {
+                next.blackBg = msg.blackBg;
+                next.bgColor = msg.blackBg ? 'black' : 'slate';
+            }
+            if (typeof msg.fgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, msg.fgColor)) {
+                next.fgColor = msg.fgColor;
+            }
             this.state.hudCard = normaliseHudCard(next, hudC);
             this.changed();
             return;

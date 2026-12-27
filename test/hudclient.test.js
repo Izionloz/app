@@ -349,14 +349,17 @@ test('designer: Đang chỉnh cycles hud -> map -> card -> hud, with HUD turn ca
     assert.strictEqual(d.which, 'card');
     assert.ok(d.rows().some((r) => r.id === 'cardMode'));
     assert.ok(d.rows().some((r) => r.id === 'wazeCard'));
-    assert.ok(d.rows().some((r) => r.id === 'cardBlackBg'));
+    assert.ok(d.rows().some((r) => r.id === 'cardBg'));
+    assert.ok(d.rows().some((r) => r.id === 'cardFg'));
     assert.ok(d.rows().some((r) => r.id === 'cardScale'));
     assert.ok(d.rows().some((r) => r.id === 'cardExample'));
 
     tapRow('cardMode');
     assert.deepStrictEqual(cardSent[0], { mode: 'always' });
-    tapRow('cardBlackBg');
-    assert.deepStrictEqual(cardSent[1], { blackBg: false });
+    tapRow('cardBg');
+    assert.deepStrictEqual(cardSent[1], { bgColor: 'clear' });
+    tapRow('cardFg');
+    assert.deepStrictEqual(cardSent[2], { fgColor: 'amber' });
     tapRow('wazeCard');
     assert.deepStrictEqual(wazeSent[2], { turn_card: 'bottom' });
     tapRow('cardExample');
@@ -548,6 +551,62 @@ test('designer card size: cardWidth, cardTall sliders and corner handle resize t
     assert.strictEqual(hc2.w, Math.round(360 * hc2.scale));
     assert.strictEqual(hc2.h, Math.round(56 * hc2.scale));
 });
+
+test('designer card colors: cardBg and cardFg cycle palette colors, sync blackBg, and paint preview in chosen colors', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    d.setTab(2);
+
+    assert.strictEqual(c.state().hudCard.bgColor, 'black');
+    assert.strictEqual(c.state().hudCard.fgColor, 'white');
+
+    const tapRow = (id) => {
+        const r = d.rows().find((x) => x.id === id);
+        assert.ok(r, `row ${id} exists`);
+        d.scroll = Math.max(0, Math.min(d.maxScroll(), r.top - 40));
+        d.touch(1, 300, d.rowY(r) + 30);
+        d.touch(3, 300, d.rowY(r) + 30);
+    };
+
+    /* cycle bgColor: black -> clear -> slate -> navy */
+    tapRow('cardBg');
+    assert.strictEqual(c.state().hudCard.bgColor, 'clear');
+    assert.strictEqual(c.state().hudCard.blackBg, false);
+    tapRow('cardBg');
+    assert.strictEqual(c.state().hudCard.bgColor, 'slate');
+    tapRow('cardBg');
+    assert.strictEqual(c.state().hudCard.bgColor, 'navy');
+
+    /* cycle fgColor: white -> amber -> yellow */
+    tapRow('cardFg');
+    assert.strictEqual(c.state().hudCard.fgColor, 'amber');
+    tapRow('cardFg');
+    assert.strictEqual(c.state().hudCard.fgColor, 'yellow');
+
+    /* preview uses chosen bg and fg hex colors */
+    const cols = [];
+    const cv = {
+        fillRect(x, y, w, h, col) { cols.push(col); },
+        clip() {}, noclip() {},
+        roundRect(x, y, w, h, r, col) { cols.push(col); },
+        strokeRoundRect() {}, line() {},
+        polyline(pts, w, col) { cols.push(col); },
+        quad() {}, circle() {},
+        text() { return 10; }, textWidth() { return 10; }
+    };
+    d.draw(cv);
+    assert.ok(cols.includes('#0a2860'), 'navy card background drawn');
+    assert.ok(cols.includes('#ffe830'), 'yellow card text/arrow drawn');
+
+    /* clear mode skips opaque plate fill on preview without throwing */
+    c.card({ bgColor: 'clear' });
+    cols.length = 0;
+    d.draw(cv);
+    assert.ok(!cols.includes('#0a2860'), 'navy fill gone in clear mode');
+    assert.ok(cols.includes('#ffe830'), 'yellow foreground still drawn in clear mode');
+});
+
 
 
 

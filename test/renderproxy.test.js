@@ -835,3 +835,53 @@ test('proxy 0.21: explicit hudCard w and h override scale and update via live se
     }
 });
 
+test('proxy 0.21: hudCard bgColor and fgColor recolor plate and text cleanly (including clear borderless mode) and replay live', async () => {
+    const { CARD_HUD, hudCardPixels } = require('../native/mgux-hud-ctl/renderproxy.js');
+    /* 3 pixels: plate (16,20,28,224), white arrow (255,255,255,255), transparent corner (0,0,0,0) */
+    const sample = Buffer.from([16, 20, 28, 224, 255, 255, 255, 255, 0, 0, 0, 0]);
+
+    const navyAmber = hudCardPixels(sample, 'navy', 'amber');
+    assert.deepStrictEqual([...navyAmber.slice(0, 4)], [10, 40, 96, 224], 'plate recolored to navy keeping alpha');
+    assert.deepStrictEqual([...navyAmber.slice(4, 8)], [255, 168, 28, 255], 'white text recolored to BMW amber');
+    assert.deepStrictEqual([...navyAmber.slice(8, 12)], [0, 0, 0, 0], 'transparent corner stays transparent');
+
+    const clearGreen = hudCardPixels(sample, 'clear', 'green');
+    assert.strictEqual(clearGreen[3], 0, 'clear mode strips plate alpha to 0');
+    assert.deepStrictEqual([...clearGreen.slice(4, 8)], [64, 240, 128, 255], 'clear mode keeps crisp green foreground');
+
+    const whiteBlack = hudCardPixels(sample, 'white', 'black');
+    assert.deepStrictEqual([...whiteBlack.slice(0, 4)], [240, 244, 248, 224], 'white daylight plate');
+    assert.deepStrictEqual([...whiteBlack.slice(4, 8)], [16, 18, 22, 255], 'black text on white plate');
+
+    /* live proxy recolor without dropping layer */
+    const layout = {
+        mode: 'both', native: true, virtualMap: false, hide: null, hudShown: true,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0, placed: true },
+        map: null,
+        hudCard: { on: true, placed: true, x: 100, y: 40, scale: 1, opacity: 1, bgColor: 'navy', fgColor: 'yellow', blackBg: false, alone: false }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', x: 364, y: 16, w: 2, h: 1, iw: 2, ih: 1 }));
+        r.waze.write(imageFrameMsg(2, 1, [], Buffer.from([16, 20, 28, 224, 255, 255, 255, 255])));
+        await r.waitUp(4);
+        const f1 = r.upMsgs.find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.ok(f1);
+        assert.deepStrictEqual([...f1.body.slice(14, 18)], [10, 40, 96, 224]);
+        assert.deepStrictEqual([...f1.body.slice(18, 22)], [255, 232, 48, 255]);
+
+        const n = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { bgColor: 'clear', fgColor: 'green' });
+        r.proxy.apply();
+        await r.waitUp(n + 1);
+        assert.ok(!jsonOf(r.upMsgs, n).some((j) => j.op === 'drop'), 'live recolor does not drop the layer');
+        const f2 = r.upMsgs.slice(n).find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.ok(f2, 'recolored shadow buffer replayed live');
+        assert.strictEqual(f2.body[17], 0, 'plate alpha stripped in clear mode');
+        assert.deepStrictEqual([...f2.body.slice(18, 22)], [64, 240, 128, 255]);
+    } finally {
+        r.close();
+    }
+});
+
+

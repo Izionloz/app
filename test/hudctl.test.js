@@ -576,3 +576,36 @@ test('hudCard: explicit width and height resize independently, persist across re
     assert.deepStrictEqual([d.view().hudCard.w, d.view().hudCard.h], [396, 62]);
 });
 
+test('hudCard: bgColor and fgColor persist across restarts, sync with legacy blackBg, and reset to defaults', () => {
+    fs.rmSync(path.join(dir, 'state'), { recursive: true, force: true });
+    const d = new ctl.Daemon();
+    d.proxy.update = () => {};
+    d.saveSoon = () => {};
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.fgColor, d.state.hudCard.blackBg], ['black', 'white', true]);
+
+    d.handle({ cmd: 'card', bgColor: 'navy', fgColor: 'amber' });
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.fgColor, d.state.hudCard.blackBg], ['navy', 'amber', false]);
+    assert.deepStrictEqual([d.view().hudCard.bgColor, d.view().hudCard.fgColor], ['navy', 'amber']);
+    assert.deepStrictEqual([d.layout().hudCard.bgColor, d.layout().hudCard.fgColor], ['navy', 'amber']);
+
+    /* invalid colors ignored */
+    d.handle({ cmd: 'card', bgColor: 'rainbow', fgColor: 'neon_pink' });
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.fgColor], ['navy', 'amber']);
+
+    /* survives restart */
+    d.save();
+    const d2 = new ctl.Daemon();
+    assert.deepStrictEqual([d2.state.hudCard.bgColor, d2.state.hudCard.fgColor, d2.state.hudCard.blackBg], ['navy', 'amber', false]);
+
+    /* legacy blackBg toggle still maps to black/slate */
+    d.handle({ cmd: 'card', blackBg: true });
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.blackBg], ['black', true]);
+    d.handle({ cmd: 'card', blackBg: false });
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.blackBg], ['slate', false]);
+
+    /* reset restores black/white */
+    d.handle({ cmd: 'reset', which: 'card' });
+    assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.fgColor, d.state.hudCard.blackBg], ['black', 'white', true]);
+});
+
+

@@ -103,20 +103,81 @@ function parseTargets(str) {
     return out;
 }
 
-/* Darkens waze-on-cluster's dark-slate turn-card plate (16, 20, 28) to pure black (0, 0, 0) while preserving alpha
- * and bright arrow/text pixels: on a windshield HUD black emits no light over empty glass, yet its alpha still dims
- * the map behind the card so text stays readable. */
-function hudCardPixels(src, blackBg) {
-    if (!blackBg) {
+const CARD_BG_RGB = {
+    black: [0, 0, 0],
+    clear: null,
+    slate: [16, 20, 28],
+    navy: [10, 40, 96],
+    green: [12, 68, 36],
+    red: [108, 14, 20],
+    amber: [120, 52, 8],
+    purple: [62, 18, 102],
+    white: [240, 244, 248]
+};
+const CARD_FG_RGB = {
+    white: [255, 255, 255],
+    amber: [255, 168, 28],
+    yellow: [255, 232, 48],
+    green: [64, 240, 128],
+    cyan: [64, 224, 255],
+    blue: [92, 168, 255],
+    red: [255, 72, 72],
+    magenta: [255, 108, 228],
+    black: [16, 18, 22]
+};
+const PLATE_LUM = 0.299 * 16 + 0.587 * 20 + 0.114 * 28;
+
+/* Recolors waze-on-cluster's monochrome turn card (dark-slate plate (16, 20, 28) with white/grey arrows and text)
+ * into any background color (including pure black for HUD glass or 'clear' for borderless floating text) and any
+ * foreground text/arrow color, preserving smooth anti-aliased edges and rounded-corner alpha.
+ * Accepts legacy boolean blackBg as second argument (true -> 'black', false -> 'slate'). */
+function hudCardPixels(src, bgOpt, fgOpt) {
+    const bg = typeof bgOpt === 'boolean'
+        ? (bgOpt ? 'black' : 'slate')
+        : (typeof bgOpt === 'string' && Object.prototype.hasOwnProperty.call(CARD_BG_RGB, bgOpt) ? bgOpt : 'black');
+    const fg = typeof fgOpt === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, fgOpt) ? fgOpt : 'white';
+    if (bg === 'slate' && fg === 'white') {
         return src;
     }
+    const fgRGB = CARD_FG_RGB[fg];
     const out = Buffer.allocUnsafe(src.length);
+    if (bg === 'clear') {
+        for (let i = 0; i + 3 < src.length; i += 4) {
+            const a = src[i + 3];
+            if (a === 0) {
+                out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
+                continue;
+            }
+            const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+            let t = (lum - PLATE_LUM) / (255 - PLATE_LUM);
+            if (t <= 0.02) {
+                out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
+            } else {
+                if (t > 1) { t = 1; }
+                out[i] = fgRGB[0];
+                out[i + 1] = fgRGB[1];
+                out[i + 2] = fgRGB[2];
+                out[i + 3] = Math.round(t * a);
+            }
+        }
+        return out;
+    }
+    const bgRGB = CARD_BG_RGB[bg];
+    const br = bgRGB[0], bgG = bgRGB[1], bb = bgRGB[2];
+    const dr = fgRGB[0] - br, dg = fgRGB[1] - bgG, db = fgRGB[2] - bb;
     for (let i = 0; i + 3 < src.length; i += 4) {
-        const r = src[i], g = src[i + 1], b = src[i + 2];
-        out[i] = r <= 18 ? 0 : Math.min(255, Math.round((r - 18) * 255 / 237));
-        out[i + 1] = g <= 22 ? 0 : Math.min(255, Math.round((g - 22) * 255 / 233));
-        out[i + 2] = b <= 30 ? 0 : Math.min(255, Math.round((b - 30) * 255 / 225));
-        out[i + 3] = src[i + 3];
+        const a = src[i + 3];
+        if (a === 0) {
+            out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
+            continue;
+        }
+        const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+        let t = (lum - PLATE_LUM) / (255 - PLATE_LUM);
+        if (t <= 0) { t = 0; } else if (t > 1) { t = 1; }
+        out[i] = Math.round(br + dr * t);
+        out[i + 1] = Math.round(bgG + dg * t);
+        out[i + 2] = Math.round(bb + db * t);
+        out[i + 3] = a;
     }
     return out;
 }
@@ -167,13 +228,13 @@ function wholeImageFrame(ref, frameId, pixels) {
     return frame(0x46, Buffer.concat([head, pixels]));
 }
 
-/* Rewrites an incoming image F frame body for `ref`, applying blackBg transform to its pixel payload when enabled. */
-function rewriteImageFrame(ref, body, blackBg) {
+/* Rewrites an incoming image F frame body for `ref`, applying bgColor/fgColor recoloring to its pixel payload. */
+function rewriteImageFrame(ref, body, bgColor, fgColor) {
     const nrects = body.readUInt16LE(12);
     const pxOff = 14 + nrects * 8;
     const head = Buffer.from(body.slice(0, pxOff));
     head.writeUInt32LE(ref >>> 0, 0);
-    const px = hudCardPixels(body.slice(pxOff), blackBg);
+    const px = hudCardPixels(body.slice(pxOff), bgColor, fgColor);
     return frame(0x46, Buffer.concat([head, px]));
 }
 
@@ -260,7 +321,8 @@ class Link {
         this.cardClusterLive = false;
         this.cardHudLive = false;
         this.cardHudPlace = '';
-        this.cardHudBlackBg = true;
+        this.cardHudBg = 'black';
+        this.cardHudFg = 'white';
         this.closed = false;
         this.reapplyOnFrame = false;       /* send the whole layout again with the next frame */
         this.layerStates = {};             /* ref -> the renderer's last layer state, to see it change */
@@ -435,7 +497,7 @@ class Link {
                 this.toUp(m.raw);
             }
             if (this.cardHudLive) {
-                this.toUp(rewriteImageFrame(this.cardRef + CARD_HUD, m.body, this.cardHudBlackBg));
+                this.toUp(rewriteImageFrame(this.cardRef + CARD_HUD, m.body, this.cardHudBg, this.cardHudFg));
             }
             return;
         }
@@ -625,7 +687,10 @@ class Link {
         const contend = hudShown ? 0 : 1;
         const yld = hudShown ? 1 : (hc.keepShown ? 0 : 1);
         const visible = this.hidden(HUD) || this.cardCur.visible === 0 || this.cardCur.visible === false ? 0 : 1;
-        const blackBg = hc.blackBg !== false;
+        const bgColor = typeof hc.bgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_BG_RGB, hc.bgColor)
+            ? hc.bgColor : (hc.blackBg === false ? 'slate' : 'black');
+        const fgColor = typeof hc.fgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, hc.fgColor)
+            ? hc.fgColor : 'white';
         const fields = { x, y, w, h, opacity, visible, contend, yield: yld };
         const placeKey = JSON.stringify(fields);
         const href = this.cardRef + CARD_HUD;
@@ -639,9 +704,10 @@ class Link {
             this.toUp(jsonMsg(msg));
             this.cardHudLive = true;
             this.cardHudPlace = placeKey;
-            this.cardHudBlackBg = blackBg;
+            this.cardHudBg = bgColor;
+            this.cardHudFg = fgColor;
             if (this.cardHasPixels) {
-                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, blackBg)));
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor)));
             }
             return;
         }
@@ -649,10 +715,11 @@ class Link {
             this.toUp(jsonMsg(Object.assign({ op: 'set', ref: href }, fields)));
             this.cardHudPlace = placeKey;
         }
-        if (this.cardHudBlackBg !== blackBg) {
-            this.cardHudBlackBg = blackBg;
+        if (this.cardHudBg !== bgColor || this.cardHudFg !== fgColor) {
+            this.cardHudBg = bgColor;
+            this.cardHudFg = fgColor;
             if (this.cardHasPixels) {
-                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, blackBg)));
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor)));
             }
         }
     }
@@ -1070,4 +1137,4 @@ class RenderProxy {
     }
 }
 
-module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, CARD_HUD, FEATHER_FS, pivot, parseTargets, hudCardPixels, applyImageFrame };
+module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, CARD_HUD, FEATHER_FS, pivot, parseTargets, hudCardPixels, applyImageFrame, CARD_BG_RGB, CARD_FG_RGB };
