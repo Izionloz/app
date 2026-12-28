@@ -127,28 +127,120 @@ const CARD_FG_RGB = {
 };
 const PLATE_LUM = 0.299 * 16 + 0.587 * 20 + 0.114 * 28;
 
+function isDividerPx(src, o) {
+    return Math.abs(src[o] - 96) <= 3 && Math.abs(src[o + 1] - 102) <= 3 && Math.abs(src[o + 2] - 112) <= 3 && src[o + 3] >= 250;
+}
+
+/* Locates waze-on-cluster's 1-px vertical grey divider (96, 102, 112, 255) separating the turn/road text from the
+ * arrival/remaining time segment on the right. Works for both standard (56 px: y 10..45) and compact (34 px: y 7..27)
+ * turn cards at any width (300..360 px). Returns divider x or -1 if no arrival time segment is present. */
+function findCardDivider(src, iw, ih) {
+    if (!src || iw < 80 || ih < 24 || src.length < iw * ih * 4) {
+        return -1;
+    }
+    const compact = ih <= 40;
+    const y0 = compact ? 7 : 10;
+    const y1 = compact ? Math.min(ih - 6, 28) : ih - 10;
+    if (y1 - y0 < 12) {
+        return -1;
+    }
+    const midY = (y0 + y1) >> 1;
+    const minX = Math.max(56, Math.floor(iw * 0.35));
+    for (let x = iw - 16; x >= minX; x--) {
+        if (!isDividerPx(src, (midY * iw + x) * 4)) {
+            continue;
+        }
+        if (isDividerPx(src, (midY * iw + (x - 1)) * 4)) {
+            continue;
+        }
+        if (y0 > 0 && isDividerPx(src, ((y0 - 1) * iw + x) * 4)) {
+            continue;
+        }
+        if (y1 < ih && isDividerPx(src, (y1 * iw + x) * 4)) {
+            continue;
+        }
+        let ok = true;
+        for (let y = y0; y < y1; y++) {
+            if (!isDividerPx(src, (y * iw + x) * 4)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            return x;
+        }
+    }
+    return -1;
+}
+
+/* Strips the divider and right-side arrival/remaining time segment from a turn card RGBA8 frame, smoothly re-rounds
+ * the new right corners to match turn_card.cpp's radius, and centers the trimmed pill inside the iw x ih texture so
+ * the text never stretches and stays centered over the HUD. Returns src unchanged if no divider is present. */
+function stripCardTime(src, iw, ih) {
+    const divX = findCardDivider(src, iw, ih);
+    if (divX < 0) {
+        return src;
+    }
+    const cutW = divX;
+    const rad = ih <= 40 ? 10 : 12;
+    const shift = Math.max(0, Math.floor((iw - cutW) / 2));
+    const out = Buffer.alloc(src.length);
+    for (let y = 0; y < ih; y++) {
+        const fy = y + 0.5;
+        const inCornerY = fy < rad || fy > ih - rad;
+        const cy = fy < rad ? rad : ih - rad;
+        const rowOff = y * iw;
+        for (let x = 0; x < cutW; x++) {
+            const sOff = (rowOff + x) * 4;
+            let a = src[sOff + 3];
+            if (a === 0) {
+                continue;
+            }
+            if (inCornerY && x >= cutW - rad) {
+                const dx = (x + 0.5) - (cutW - rad);
+                const dy = fy - cy;
+                const cov = Math.max(0, Math.min(1, rad - Math.sqrt(dx * dx + dy * dy) + 0.5));
+                a = Math.round(a * cov);
+                if (a <= 0) {
+                    continue;
+                }
+            }
+            const dOff = (rowOff + x + shift) * 4;
+            out[dOff] = src[sOff];
+            out[dOff + 1] = src[sOff + 1];
+            out[dOff + 2] = src[sOff + 2];
+            out[dOff + 3] = a;
+        }
+    }
+    return out;
+}
+
 /* Recolors waze-on-cluster's monochrome turn card (dark-slate plate (16, 20, 28) with white/grey arrows and text)
  * into any background color (including pure black for HUD glass or 'clear' for borderless floating text) and any
  * foreground text/arrow color, preserving smooth anti-aliased edges and rounded-corner alpha.
- * Accepts legacy boolean blackBg as second argument (true -> 'black', false -> 'slate'). */
-function hudCardPixels(src, bgOpt, fgOpt) {
+ * Accepts legacy boolean blackBg as second argument (true -> 'black', false -> 'slate').
+ * Optional opts { w, h, showTime }: when showTime is false, strips the arrival/remaining time segment first. */
+function hudCardPixels(src, bgOpt, fgOpt, opts) {
+    const input = opts && opts.showTime === false && opts.w > 0 && opts.h > 0
+        ? stripCardTime(src, opts.w, opts.h)
+        : src;
     const bg = typeof bgOpt === 'boolean'
         ? (bgOpt ? 'black' : 'slate')
         : (typeof bgOpt === 'string' && Object.prototype.hasOwnProperty.call(CARD_BG_RGB, bgOpt) ? bgOpt : 'black');
     const fg = typeof fgOpt === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, fgOpt) ? fgOpt : 'white';
     if (bg === 'slate' && fg === 'white') {
-        return src;
+        return input;
     }
     const fgRGB = CARD_FG_RGB[fg];
-    const out = Buffer.allocUnsafe(src.length);
+    const out = Buffer.allocUnsafe(input.length);
     if (bg === 'clear') {
-        for (let i = 0; i + 3 < src.length; i += 4) {
-            const a = src[i + 3];
+        for (let i = 0; i + 3 < input.length; i += 4) {
+            const a = input[i + 3];
             if (a === 0) {
                 out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
                 continue;
             }
-            const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+            const lum = 0.299 * input[i] + 0.587 * input[i + 1] + 0.114 * input[i + 2];
             let t = (lum - PLATE_LUM) / (255 - PLATE_LUM);
             if (t <= 0.02) {
                 out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
@@ -165,13 +257,13 @@ function hudCardPixels(src, bgOpt, fgOpt) {
     const bgRGB = CARD_BG_RGB[bg];
     const br = bgRGB[0], bgG = bgRGB[1], bb = bgRGB[2];
     const dr = fgRGB[0] - br, dg = fgRGB[1] - bgG, db = fgRGB[2] - bb;
-    for (let i = 0; i + 3 < src.length; i += 4) {
-        const a = src[i + 3];
+    for (let i = 0; i + 3 < input.length; i += 4) {
+        const a = input[i + 3];
         if (a === 0) {
             out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
             continue;
         }
-        const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+        const lum = 0.299 * input[i] + 0.587 * input[i + 1] + 0.114 * input[i + 2];
         let t = (lum - PLATE_LUM) / (255 - PLATE_LUM);
         if (t <= 0) { t = 0; } else if (t > 1) { t = 1; }
         out[i] = Math.round(br + dr * t);
@@ -497,7 +589,12 @@ class Link {
                 this.toUp(m.raw);
             }
             if (this.cardHudLive) {
-                this.toUp(rewriteImageFrame(this.cardRef + CARD_HUD, m.body, this.cardHudBg, this.cardHudFg));
+                if (this.cardHudShowTime === false && this.cardHasPixels) {
+                    const px = hudCardPixels(this.cardBuf, this.cardHudBg, this.cardHudFg, { w: this.cardW, h: this.cardH, showTime: false });
+                    this.toUp(wholeImageFrame(this.cardRef + CARD_HUD, ++this.cardFrameId, px));
+                } else {
+                    this.toUp(rewriteImageFrame(this.cardRef + CARD_HUD, m.body, this.cardHudBg, this.cardHudFg));
+                }
             }
             return;
         }
@@ -691,9 +788,11 @@ class Link {
             ? hc.bgColor : (hc.blackBg === false ? 'slate' : 'black');
         const fgColor = typeof hc.fgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, hc.fgColor)
             ? hc.fgColor : 'white';
+        const showTime = hc.showTime !== false;
         const fields = { x, y, w, h, opacity, visible, contend, yield: yld };
         const placeKey = JSON.stringify(fields);
         const href = this.cardRef + CARD_HUD;
+        const pxOpts = { w: this.cardW, h: this.cardH, showTime };
 
         if (!this.cardHudLive) {
             const msg = Object.assign({
@@ -706,8 +805,9 @@ class Link {
             this.cardHudPlace = placeKey;
             this.cardHudBg = bgColor;
             this.cardHudFg = fgColor;
+            this.cardHudShowTime = showTime;
             if (this.cardHasPixels) {
-                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor)));
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor, pxOpts)));
             }
             return;
         }
@@ -715,11 +815,12 @@ class Link {
             this.toUp(jsonMsg(Object.assign({ op: 'set', ref: href }, fields)));
             this.cardHudPlace = placeKey;
         }
-        if (this.cardHudBg !== bgColor || this.cardHudFg !== fgColor) {
+        if (this.cardHudBg !== bgColor || this.cardHudFg !== fgColor || this.cardHudShowTime !== showTime) {
             this.cardHudBg = bgColor;
             this.cardHudFg = fgColor;
+            this.cardHudShowTime = showTime;
             if (this.cardHasPixels) {
-                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor)));
+                this.toUp(wholeImageFrame(href, ++this.cardFrameId, hudCardPixels(this.cardBuf, bgColor, fgColor, pxOpts)));
             }
         }
     }
@@ -1137,4 +1238,4 @@ class RenderProxy {
     }
 }
 
-module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, CARD_HUD, FEATHER_FS, pivot, parseTargets, hudCardPixels, applyImageFrame, CARD_BG_RGB, CARD_FG_RGB };
+module.exports = { RenderProxy, Splitter, frame, jsonMsg, DUP, FX, CARD_HUD, FEATHER_FS, pivot, parseTargets, findCardDivider, stripCardTime, hudCardPixels, applyImageFrame, CARD_BG_RGB, CARD_FG_RGB };

@@ -180,6 +180,7 @@ function rows(which, opts) {
         }
         out.push({ kind: 'choice', id: 'cardBg', label: 'Màu nền thẻ rẽ', h: 76 });
         out.push({ kind: 'choice', id: 'cardFg', label: 'Màu chữ thẻ rẽ', h: 76 });
+        out.push({ kind: 'choice', id: 'cardTime', label: 'Thời gian thẻ rẽ', h: 76 });
     } else if (which === 'map') {
         if (waze && waze.hasTurnCard) {
             out.push({ kind: 'choice', id: 'wazeCard', label: 'Kiểu thẻ rẽ (waze)', h: 76 });
@@ -576,6 +577,8 @@ class Designer {
             const cur = cardFgOf(this.client.state().hudCard)[0];
             const i = CARD_FG_COLORS.findIndex((m) => m[0] === cur);
             this.client.card({ fgColor: CARD_FG_COLORS[(i + 1) % CARD_FG_COLORS.length][0] });
+        } else if (r.kind === 'choice' && r.id === 'cardTime') {
+            this.client.card({ showTime: !(this.client.state().hudCard.showTime !== false) });
         } else if (r.kind === 'choice' && r.id === 'wazeCard') {
             const cur = w && w.turnCard ? w.turnCard : 'top';
             const i = WAZE_CARD_MODES.findIndex((m) => m[0] === cur);
@@ -661,6 +664,7 @@ class Designer {
         case 'cardMode': return (CARD_MODES.find((m) => m[0] === st.hudCard.mode) || ['', '-'])[1];
         case 'cardBg': return cardBgOf(st.hudCard)[1];
         case 'cardFg': return cardFgOf(st.hudCard)[1];
+        case 'cardTime': return st.hudCard.showTime !== false ? 'Hiện' : 'Ẩn';
         case 'wazeCard': return (WAZE_CARD_MODES.find((m) => m[0] === (w && w.turnCard)) || ['', '-'])[1];
         case 'hudKeepShown': return w && w.hudKeepShown === 1 ? 'Bật' : 'Tắt';
         case 'hideBmwGuidance': return w && w.hideBmwGuidance === 1 ? 'Bật' : 'Tắt';
@@ -848,14 +852,29 @@ class Designer {
         const ay = cp.y + cp.h / 2;
         cv.polyline([[ax + ah * 0.35, ay + ah * 0.4], [ax + ah * 0.35, ay - ah * 0.15], [ax - ah * 0.3, ay - ah * 0.15]], 2.5, fg);
         cv.polyline([[ax - ah * 0.05, ay - ah * 0.4], [ax - ah * 0.35, ay - ah * 0.15], [ax - ah * 0.05, ay + ah * 0.1]], 2.5, fg);
-        /* distance + road bars */
+        /* distance + road bars, plus optional right-side time block */
+        const showTime = hc.showTime !== false;
         const tx = ax + ah * 0.85;
-        const tw = Math.max(12, cp.x + cp.w - tx - 10);
+        const rightEnd = cp.x + cp.w - 10;
+        const timeW = showTime && rightEnd - tx > 48 ? Math.max(20, Math.min(48, (rightEnd - tx) * 0.3)) : 0;
+        const divX = timeW ? rightEnd - timeW - 6 : rightEnd;
+        const tw = Math.max(12, divX - tx - (timeW ? 6 : 0));
         if (cp.h >= 24) {
-            cv.fillRect(tx, cp.y + cp.h * 0.24, tw * 0.42, Math.max(3, cp.h * 0.2), fg);
+            cv.fillRect(tx, cp.y + cp.h * 0.24, tw * 0.45, Math.max(3, cp.h * 0.2), fg);
             cv.fillRect(tx, cp.y + cp.h * 0.6, tw * 0.85, Math.max(2, cp.h * 0.16), fgDim);
         } else {
             cv.fillRect(tx, ay - 2, tw * 0.65, 4, fg);
+        }
+        if (timeW) {
+            const padY = Math.max(4, cp.h * 0.18);
+            cv.line(divX, cp.y + padY, divX, cp.y + cp.h - padY, 1.5, '#606670');
+            const ex = divX + 6;
+            if (cp.h >= 24) {
+                cv.fillRect(ex, cp.y + cp.h * 0.24, timeW * 0.85, Math.max(3, cp.h * 0.2), fg);
+                cv.fillRect(ex, cp.y + cp.h * 0.6, timeW * 0.65, Math.max(2, cp.h * 0.16), fgDim);
+            } else {
+                cv.fillRect(ex, ay - 2, timeW * 0.85, 4, fg);
+            }
         }
         /* bottom-right corner handle on the dedicated Turn card tab */
         if (this.which === 'card') {

@@ -35,7 +35,7 @@ function demoCard(hud) {
         y: clamp(Math.round(mr.y + 8), 0, Math.max(0, ch - h)),
         w, h, iw, ih, sized: false, canvasW: cw, canvasH: ch,
         scale, scalePct: Math.round(scale * 100),
-        opacity: 1, bright: 100, bgColor: 'black', fgColor: 'white', blackBg: true, active: false
+        opacity: 1, bright: 100, bgColor: 'black', fgColor: 'white', blackBg: true, showTime: true, active: false
     };
 }
 
@@ -249,11 +249,12 @@ class HudClient {
             : (typeof patch.blackBg === 'boolean' ? (patch.blackBg ? 'black' : 'slate') : (cur.bgColor || (cur.blackBg === false ? 'slate' : 'black')));
         const fgColor = typeof patch.fgColor === 'string' ? patch.fgColor : (cur.fgColor || 'white');
         const blackBg = bgColor === 'black';
+        const showTime = typeof patch.showTime === 'boolean' ? patch.showTime : cur.showTime !== false;
         const local = Object.assign({}, cur, {
             mode: patch.mode !== undefined ? patch.mode : cur.mode,
             placed, x, y, w, h, iw, ih, sized, scale, scalePct: Math.round(scale * 100),
             opacity, bright: Math.round(opacity * 100),
-            bgColor, fgColor, blackBg
+            bgColor, fgColor, blackBg, showTime
         });
         const target = this.connected() ? this.hs : this.demo;
         target.hudCard = local;

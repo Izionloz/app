@@ -608,4 +608,30 @@ test('hudCard: bgColor and fgColor persist across restarts, sync with legacy bla
     assert.deepStrictEqual([d.state.hudCard.bgColor, d.state.hudCard.fgColor, d.state.hudCard.blackBg], ['black', 'white', true]);
 });
 
+test('hudCard: showTime toggles cleanly, persists across restarts, propagates to layout/view, and resets to true', () => {
+    fs.rmSync(path.join(dir, 'state'), { recursive: true, force: true });
+    const d = new ctl.Daemon();
+    d.proxy.update = () => {};
+    d.saveSoon = () => {};
+    assert.strictEqual(d.state.hudCard.showTime, true);
+    assert.strictEqual(d.view().hudCard.showTime, true);
+    assert.strictEqual(d.layout().hudCard.showTime, true);
+
+    d.handle({ cmd: 'card', showTime: false });
+    assert.strictEqual(d.state.hudCard.showTime, false);
+    assert.strictEqual(d.view().hudCard.showTime, false);
+    assert.strictEqual(d.layout().hudCard.showTime, false);
+
+    d.save();
+    const d2 = new ctl.Daemon();
+    assert.strictEqual(d2.state.hudCard.showTime, false);
+    assert.strictEqual(d2.view().hudCard.showTime, false);
+
+    d.handle({ cmd: 'card', showTime: true });
+    assert.strictEqual(d.state.hudCard.showTime, true);
+    d.handle({ cmd: 'card', showTime: false });
+    d.handle({ cmd: 'reset', which: 'card' });
+    assert.strictEqual(d.state.hudCard.showTime, true);
+});
+
 

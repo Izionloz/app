@@ -117,7 +117,8 @@ function defaultHudCard(canvas) {
         opacity: 1,
         bgColor: 'black',
         fgColor: 'white',
-        blackBg: true
+        blackBg: true,
+        showTime: true
     };
 }
 
@@ -146,7 +147,8 @@ function normaliseHudCard(src, canvas) {
         opacity: clamp(Math.round(num(s.opacity, 1) * 100) / 100, 0.1, 1),
         bgColor,
         fgColor,
-        blackBg: bgColor === 'black'
+        blackBg: bgColor === 'black',
+        showTime: s.showTime !== false
     };
 }
 
@@ -377,6 +379,7 @@ class Daemon {
             bgColor: hc.bgColor,
             fgColor: hc.fgColor,
             blackBg: hc.blackBg,
+            showTime: hc.showTime !== false,
             position: st.turn_card === 'bottom' ? 'bottom' : 'top',
             keepShown: Number(st.hud_keep_shown) === 1
         };
@@ -407,7 +410,7 @@ class Daemon {
             canvasW: c.w, canvasH: c.h,
             scale: hc.scale, scalePct: Math.round(hc.scale * 100),
             opacity: hc.opacity, bright: Math.round(hc.opacity * 100),
-            bgColor: hc.bgColor, fgColor: hc.fgColor, blackBg: hc.blackBg,
+            bgColor: hc.bgColor, fgColor: hc.fgColor, blackBg: hc.blackBg, showTime: hc.showTime !== false,
             dx: Math.round(x + w / 2 - c.w / 2), dy: Math.round(y + h / 2 - c.h / 2),
             active: ci.active
         };
@@ -668,6 +671,9 @@ class Daemon {
             }
             if (typeof msg.fgColor === 'string' && Object.prototype.hasOwnProperty.call(CARD_FG_RGB, msg.fgColor)) {
                 next.fgColor = msg.fgColor;
+            }
+            if (typeof msg.showTime === 'boolean') {
+                next.showTime = msg.showTime;
             }
             this.state.hudCard = normaliseHudCard(next, hudC);
             this.changed();

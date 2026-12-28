@@ -779,6 +779,49 @@ test('kit-patch display.js: rotary knob works with gate, Store-update reconnect,
     }
 });
 
+test('designer cardTime: toggles showTime via touch and knob and updates card preview time divider', () => {
+    const D = require('../designer/app/designer.js');
+    const c = new HudClient({ path: '/nonexistent/ctl.sock' });
+    const d = new D.Designer(c);
+    d.setTab(2);
+
+    assert.strictEqual(c.state().hudCard.showTime, true, 'showTime defaults to true');
+    const idx = d.rows().findIndex((r) => r.id === 'cardTime');
+    assert.ok(idx >= 0, 'cardTime row exists on Turn card tab');
+    assert.strictEqual(d._choiceValue(d.rows()[idx], c.state(), null), 'Hiện');
+
+    /* toggle via knob press -> false */
+    d.select(idx);
+    d.knob({ press: true });
+    assert.strictEqual(c.state().hudCard.showTime, false);
+    assert.strictEqual(d._choiceValue(d.rows()[idx], c.state(), null), 'Ẩn');
+
+    /* preview omits vertical time divider when showTime=false and draws it when showTime=true */
+    const drawLines = () => {
+        const lines = [];
+        const cv = {
+            fillRect() {}, clip() {}, noclip() {}, roundRect() {}, strokeRoundRect() {},
+            line(x1, y1, x2, y2) { lines.push([x1, y1, x2, y2]); },
+            polyline() {}, quad() {}, circle() {},
+            text() { return 10; }, textWidth() { return 10; }
+        };
+        d.draw(cv);
+        /* vertical lines inside preview card area (x > 808) */
+        return lines.filter((l) => l[0] > 808 && Math.abs(l[0] - l[2]) < 0.01 && Math.abs(l[3] - l[1]) >= 8);
+    };
+    const vHidden = drawLines();
+
+    /* toggle via touch -> true */
+    const r = d.rows()[idx];
+    d.scroll = Math.max(0, Math.min(d.maxScroll(), r.top - 40));
+    d.touch(1, 300, d.rowY(r) + 30);
+    d.touch(3, 300, d.rowY(r) + 30);
+    assert.strictEqual(c.state().hudCard.showTime, true);
+    assert.strictEqual(d._choiceValue(d.rows()[idx], c.state(), null), 'Hiện');
+    const vShown = drawLines();
+    assert.ok(vShown.length > vHidden.length, 'preview draws time divider when showTime=true');
+});
+
 
 
 

@@ -884,4 +884,116 @@ test('proxy 0.21: hudCard bgColor and fgColor recolor plate and text cleanly (in
     }
 });
 
+test('proxy 0.21: hudCard showTime=false detects divider, strips time segment cleanly with rounded right corners, and toggles live', async () => {
+    const { CARD_HUD, findCardDivider, stripCardTime, hudCardPixels } = require('../native/mgux-hud-ctl/renderproxy.js');
+
+    /* Build a synthetic turn_card.cpp-accurate card (w x h): plate (16,20,28,224), arrow at x=20,
+     * vertical divider (96,102,112,255) at divX, and white ETA text at x = divX + 20 */
+    const makeCard = (w, h, divX) => {
+        const buf = Buffer.alloc(w * h * 4);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const o = (y * w + x) * 4;
+                buf[o] = 16; buf[o + 1] = 20; buf[o + 2] = 28; buf[o + 3] = 224;
+            }
+        }
+        /* white arrow pixel at (20, 20) */
+        const ao = (20 * w + 20) * 4;
+        buf[ao] = 255; buf[ao + 1] = 255; buf[ao + 2] = 255; buf[ao + 3] = 255;
+        if (divX > 0) {
+            const y0 = h <= 40 ? 7 : 10, y1 = h <= 40 ? 28 : h - 10;
+            for (let y = y0; y < y1; y++) {
+                const o = (y * w + divX) * 4;
+                buf[o] = 96; buf[o + 1] = 102; buf[o + 2] = 112; buf[o + 3] = 255;
+            }
+            /* white ETA pixel to the right of divider */
+            const eo = (20 * w + divX + 20) * 4;
+            buf[eo] = 255; buf[eo + 1] = 255; buf[eo + 2] = 255; buf[eo + 3] = 255;
+        }
+        return buf;
+    };
+
+    const pxAt = (buf, w, x, y) => {
+        const o = (y * w + x) * 4;
+        return [buf[o], buf[o + 1], buf[o + 2], buf[o + 3]];
+    };
+
+    /* standard 360x56 card with divider at x=260 */
+    const std = makeCard(360, 56, 260);
+    assert.strictEqual(findCardDivider(std, 360, 56), 260, 'detects standard 360x56 divider');
+    const stripped = stripCardTime(std, 360, 56);
+    const shift = Math.floor((360 - 260) / 2); // 50
+    assert.deepStrictEqual(pxAt(stripped, 360, 0, 20), [0, 0, 0, 0], 'left margin outside centered pill is transparent');
+    assert.deepStrictEqual(pxAt(stripped, 360, 20 + shift, 20), [255, 255, 255, 255], 'arrow preserved and centered');
+    assert.deepStrictEqual(pxAt(stripped, 360, 260 + shift, 20), [0, 0, 0, 0], 'divider and ETA stripped to transparent');
+    assert.deepStrictEqual(pxAt(stripped, 360, 259 + shift, 0), [0, 0, 0, 0], 'new top-right corner is cleanly rounded');
+    assert.deepStrictEqual(pxAt(stripped, 360, 259 + shift, 28), [16, 20, 28, 224], 'middle of new right edge stays solid plate');
+
+    /* compact 360x34 card with divider at x=240 */
+    const cmp = makeCard(360, 34, 240);
+    assert.strictEqual(findCardDivider(cmp, 360, 34), 240, 'detects compact 360x34 divider');
+    /* slate+white still strips time when showTime=false */
+    const cmpOut = hudCardPixels(cmp, 'slate', 'white', { w: 360, h: 34, showTime: false });
+    const cShift = Math.floor((360 - 240) / 2);
+    assert.deepStrictEqual(pxAt(cmpOut, 360, 20 + cShift, 20), [255, 255, 255, 255]);
+    assert.deepStrictEqual(pxAt(cmpOut, 360, 240 + cShift, 20), [0, 0, 0, 0]);
+
+    /* navy+amber with showTime=false recolors trimmed pill cleanly */
+    const colOut = hudCardPixels(std, 'navy', 'amber', { w: 360, h: 56, showTime: false });
+    assert.deepStrictEqual(pxAt(colOut, 360, 20 + shift, 20), [255, 168, 28, 255], 'arrow recolored amber');
+    assert.deepStrictEqual(pxAt(colOut, 360, 100 + shift, 20), [10, 40, 96, 224], 'trimmed plate recolored navy');
+    assert.deepStrictEqual(pxAt(colOut, 360, 280 + shift, 20), [0, 0, 0, 0], 'stripped area stays transparent');
+
+    /* card without divider is untouched */
+    const noDiv = makeCard(360, 56, 0);
+    assert.strictEqual(findCardDivider(noDiv, 360, 56), -1);
+    assert.strictEqual(stripCardTime(noDiv, 360, 56), noDiv);
+
+    /* live proxy toggle: showTime true -> false -> true without dropping layer, and dirty rects work while false */
+    const layout = {
+        mode: 'both', native: true, virtualMap: false, hide: null, hudShown: true,
+        hud: { x: 172, y: 140, w: 456, h: 202, opacity: 1, zoom: 1, rot: 0, fx: 0.5, fy: 0.5, fe: 0, placed: true },
+        map: null,
+        hudCard: { on: true, placed: true, x: 100, y: 40, scale: 1, opacity: 1, bgColor: 'black', fgColor: 'white', showTime: true, alone: false }
+    };
+    const r = await rig2(layout);
+    try {
+        r.waze.write(jsonMsg({ op: 'layer', kind: 'image', ref: 2, target: 'map', x: 364, y: 16, w: 360, h: 56, iw: 360, ih: 56 }));
+        r.waze.write(imageFrameMsg(2, 1, [], std));
+        await r.waitUp(4);
+        const f1 = r.upMsgs.find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.deepStrictEqual(pxAt(f1.body.slice(14), 360, 280, 20), [255, 255, 255, 255], 'ETA visible while showTime=true');
+
+        /* toggle showTime -> false live */
+        const n1 = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { showTime: false });
+        r.proxy.apply();
+        await r.waitUp(n1 + 1);
+        assert.ok(!jsonOf(r.upMsgs, n1).some((j) => j.op === 'drop'), 'toggling showTime does not drop layer');
+        const f2 = r.upMsgs.slice(n1).find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.ok(f2, 'replays trimmed frame live');
+        assert.deepStrictEqual(pxAt(f2.body.slice(14), 360, 20 + shift, 20), [255, 255, 255, 255], 'centered arrow visible');
+        assert.deepStrictEqual(pxAt(f2.body.slice(14), 360, 280 + shift, 20), [0, 0, 0, 0], 'ETA hidden');
+
+        /* dirty rect update while showTime=false still emits trimmed whole frame */
+        const n2 = r.upMsgs.length;
+        const patch = Buffer.from([255, 255, 255, 255]);
+        r.waze.write(imageFrameMsg(2, 2, [{ x: 30, y: 20, w: 1, h: 1 }], patch));
+        await r.waitUp(n2 + 2);
+        const f3 = r.upMsgs.slice(n2).find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.strictEqual(f3.body.readUInt16LE(12), 0, 'dirty rect forwarded as whole trimmed frame when showTime=false');
+        assert.deepStrictEqual(pxAt(f3.body.slice(14), 360, 30 + shift, 20), [255, 255, 255, 255], 'dirty pixel applied at centered position');
+
+        /* toggle showTime back -> true live */
+        const n3 = r.upMsgs.length;
+        layout.hudCard = Object.assign({}, layout.hudCard, { showTime: true });
+        r.proxy.apply();
+        await r.waitUp(n3 + 1);
+        const f4 = r.upMsgs.slice(n3).find((m) => m.type === 0x46 && m.body.readUInt32LE(0) === 2 + CARD_HUD);
+        assert.deepStrictEqual(pxAt(f4.body.slice(14), 360, 280, 20), [255, 255, 255, 255], 'ETA restored live');
+    } finally {
+        r.close();
+    }
+});
+
 
